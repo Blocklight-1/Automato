@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 from common.ipc import strict_loads
 from core import validation as v
 
-DIALECTS = ("openai_compatible",)   # "anthropic": pendiente de verificar su documentación
+DIALECTS = ("openai_compatible", "anthropic")
 TOKEN_PARAMS = ("max_tokens", "max_completion_tokens")
 PROVIDER_ID = re.compile(r"[a-z][a-z0-9_-]{1,31}")
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
@@ -52,10 +52,23 @@ PRESETS = {
                "dialect": "openai_compatible",
                "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
                "token_param": "max_tokens", "json_mode": False, "requires_key": True},
+    "anthropic": {"name": "Anthropic (Claude)", "dialect": "anthropic",
+                  "base_url": "https://api.anthropic.com/v1",
+                  "token_param": "max_tokens", "json_mode": False, "requires_key": True},
     "ollama": {"name": "Ollama (local)", "dialect": "openai_compatible",
                "base_url": "http://127.0.0.1:11434/v1",
                "token_param": "max_tokens", "json_mode": False, "requires_key": False},
 }
+
+# Límites que se pueden ajustar por modelo (los de razonamiento necesitan más
+# tiempo y más tokens). Los de peticiones por minuto/día son siempre globales.
+TIMEOUT_RANGE = (5, 600)
+TOKENS_RANGE = (16, 64000)
+MODEL_LIMIT_KEYS = ("timeout_seconds", "max_output_tokens")
+MODEL_LIMITS_SCHEMA = v.Obj(optional={
+    "timeout_seconds": v.Int(*TIMEOUT_RANGE),
+    "max_output_tokens": v.Int(*TOKENS_RANGE),
+})
 
 PROVIDER_SCHEMA = v.Obj(required={
     "name": v.Str(min_len=1, max_len=80),
@@ -65,6 +78,9 @@ PROVIDER_SCHEMA = v.Obj(required={
     "token_param": v.Str(min_len=1, max_len=32),
     "json_mode": v.Bool(),
     "requires_key": v.Bool(),
+}, optional={
+    # {"<modelo>": {"timeout_seconds": 180, "max_output_tokens": 8000}}
+    "model_limits": v.AnyObj(max_keys=50),
 })
 CONFIG_SCHEMA = v.Obj(required={
     "version": v.Int(1, 1),
@@ -73,11 +89,34 @@ CONFIG_SCHEMA = v.Obj(required={
     "limits": v.Obj(required={
         "requests_per_minute": v.Int(1, 1000),
         "requests_per_day": v.Int(1, 1_000_000),
-        "max_output_tokens": v.Int(16, 64000),
-        "timeout_seconds": v.Int(5, 600),
+        "max_output_tokens": v.Int(*TOKENS_RANGE),
+        "timeout_seconds": v.Int(*TIMEOUT_RANGE),
         "max_response_kib": v.Int(16, 16384),
     }),
 })
+
+
+# Modelos que probablemente NO sirven para redactar texto. El listado estándar
+# (GET /models) no dice de qué tipo es cada modelo, así que solo se puede
+# deducir por el nombre: es una ayuda, no una garantía, y por eso solo se avisa.
+NON_CHAT_KINDS = (
+    ("lectura de documentos (OCR)", re.compile(r"ocr|parse|deplot")),
+    ("embeddings", re.compile(r"embed|retriever|(?:^|[/_-])(?:e5|bge|gte)(?:[_-]|$)")),
+    ("reranking", re.compile(r"rerank")),
+    ("filtro de seguridad", re.compile(r"guard|safety|shield")),
+    ("imagen", re.compile(r"diffusion|sdxl|flux|dall-e|imagen|image-gen")),
+    ("audio", re.compile(r"whisper|(?:^|[/_-])(?:tts|asr|stt)(?:[_-]|$)|parakeet|canary|audio")),
+    ("puntuación (reward)", re.compile(r"reward")),
+)
+
+
+def non_chat_kind(model: str) -> str | None:
+    """Tipo de modelo si su nombre indica que no es de chat; si no, None."""
+    name = model.lower()
+    for kind, pattern in NON_CHAT_KINDS:
+        if pattern.search(name):
+            return kind
+    return None
 
 
 def validate_base_url(url: str) -> str:
@@ -134,9 +173,36 @@ def validate_provider(p: dict) -> None:
         raise v.ValidationError("unknown_dialect")
     if p["token_param"] not in TOKEN_PARAMS:
         raise v.ValidationError("bad_token_param")
+    if p["dialect"] == "anthropic" and (p["token_param"] != "max_tokens" or p["json_mode"]):
+        # La API de Anthropic solo usa max_tokens y no tiene response_format.
+        raise v.ValidationError("bad_anthropic_options")
     if p["model"] and not MODEL_ID.fullmatch(p["model"]):
         raise v.ValidationError("bad_model_id")
     validate_base_url(p["base_url"])
+    for model, lim in p.get("model_limits", {}).items():
+        if type(model) is not str or not MODEL_ID.fullmatch(model):
+            raise v.ValidationError("bad_model_id")
+        v.check(MODEL_LIMITS_SCHEMA, lim, "$model_limits")
+        if not lim:
+            raise v.ValidationError("empty_model_limits")
+
+
+def effective_limits(limits: dict, provider: dict | None) -> dict:
+    """Límites globales con los del modelo activo superpuestos."""
+    eff = dict(limits)
+    if provider and provider.get("model"):
+        eff.update(provider.get("model_limits", {}).get(provider["model"], {}))
+    return eff
+
+
+# Llamadas a la IA por tarea como máximo (lo impone el Security Bridge).
+MAX_LLM_CALLS_PER_TASK = 3
+
+
+def task_wait_seconds(limits: dict) -> int:
+    """Cuánto debe esperar quien lanza una tarea: todas las llamadas permitidas
+    agotando su tiempo, más un margen para arrancar y validar."""
+    return limits["timeout_seconds"] * MAX_LLM_CALLS_PER_TASK + 30
 
 
 def parse(raw: bytes) -> ProvidersConfig:

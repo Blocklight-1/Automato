@@ -70,6 +70,8 @@ class Gateway:
         active = cfg.active()
         if active and active[1]["model"]:
             self.provider_id, self.provider = active
+            # Tiempo de espera y tokens: los del modelo activo si los tiene.
+            self.limits = pc.effective_limits(cfg.limits, self.provider)
             if self.provider["requires_key"]:
                 raw = secrets_store.get(pc.key_name(self.provider_id))
                 self.key = raw.decode("utf-8") if raw else None
@@ -79,7 +81,8 @@ class Gateway:
                 self.client = PinnedClient(
                     self.provider["base_url"], api_key=self.key,
                     timeout=self.limits["timeout_seconds"],
-                    max_response_bytes=self.limits["max_response_kib"] * 1024)
+                    max_response_bytes=self.limits["max_response_kib"] * 1024,
+                    **dialects.client_options(self.provider["dialect"]))
                 self.status = "ready"
 
     def handle(self, body: dict) -> dict:
@@ -98,11 +101,13 @@ class Gateway:
             return {"ok": False, "code": limited, "text": ""}
         start = time.monotonic()
         try:
-            text = dialects.complete(self.client, self.provider, body["messages"],
-                                     self.limits["max_output_tokens"])
+            text, info = dialects.complete(self.client, self.provider, body["messages"],
+                                           self.limits["max_output_tokens"])
         except ProviderError as e:
             self.audit.write("provider_error", request_id=body["request_id"], code=e.code,
-                             status=e.status, provider=self.provider_id)
+                             status=e.status, provider=self.provider_id,
+                             model=self.provider["model"], **e.detail,
+                             ms=int((time.monotonic() - start) * 1000))
             return {"ok": False, "code": f"provider:{e.code}", "text": ""}
         if self.key and self.key in text:
             text = text.replace(self.key, "[REDACTADO]")
@@ -110,7 +115,7 @@ class Gateway:
         if len(text) > MAX_TEXT_CHARS:
             return {"ok": False, "code": "response_too_long", "text": ""}
         self.audit.write("provider_call", request_id=body["request_id"], provider=self.provider_id,
-                         model=self.provider["model"], chars_out=len(text),
+                         model=self.provider["model"], chars_out=len(text), **info,
                          ms=int((time.monotonic() - start) * 1000))
         return {"ok": True, "code": "ok", "text": text}
 

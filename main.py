@@ -30,6 +30,42 @@ GATEWAY_STATUS = {
 }
 
 
+# Explicación de los fallos más habituales al pedir el borrador a la IA.
+TASK_FAILURES = {
+    "provider:timeout": "El modelo no respondió a tiempo. Si es un modelo de razonamiento, "
+                        "suba su tiempo: provider model-limits --timeout 180",
+    "provider:max_tokens_reached": "El modelo agotó los tokens antes de terminar (los de "
+                                   "razonamiento gastan muchos pensando). Súbalos: "
+                                   "provider model-limits --max-tokens 8000",
+    "provider:empty_content": "El modelo respondió sin texto. Pruebe otro modelo o "
+                              "repita la tarea.",
+    "provider:content_filtered": "El filtro de contenido del proveedor bloqueó la respuesta.",
+    "provider:rate_limited": "El proveedor limita las peticiones (429). Espere un momento.",
+    "provider:unauthorized": "El proveedor rechaza la clave. Revísela con provider set-key.",
+    "model_output_invalid": "El modelo no devolvió un borrador con el formato esperado.",
+    "no_recipient": "La tarea no incluye una dirección de correo del destinatario.",
+}
+
+
+# Avisos que acompañan a una propuesta (no bloquean; el usuario decide).
+WARNINGS = {
+    "possible_prompt_injection": "El texto contiene frases típicas de manipulación de la IA "
+                                 "(\"ignora las instrucciones\", \"ya aprobado\"...). Revíselo.",
+    "mixed_scripts": "Hay palabras que mezclan alfabetos (posible suplantación visual).",
+    "placeholders_to_fill": "Hay marcadores entre corchetes, como [TU NOMBRE]: rellénelos "
+                            "en Gmail antes de enviar el correo.",
+    "connector_unavailable": "El conector de Gmail no está disponible ahora mismo.",
+}
+
+
+def task_wait() -> int:
+    """Espera máxima de una tarea según los límites del modelo activo."""
+    from ai_gateway import providers_config as pc
+    cfg = pc.load(paths.production_data().config_dir)
+    active = cfg.active()
+    return pc.task_wait_seconds(pc.effective_limits(cfg.limits, active[1] if active else None))
+
+
 def start_system():
     from core.supervisor import Supervisor
     sup = Supervisor(paths.production_data())
@@ -69,14 +105,17 @@ def run_task(text: str) -> int:
             print(f"No se puede usar la IA: {GATEWAY_STATUS.get(gw['status'], gw['status'])}")
             return 1
         print(f"Proveedor: {gw['provider']} · modelo: {gw['model']}")
-        print("Pidiendo el borrador a la IA...")
+        wait = task_wait()
+        print(f"Pidiendo el borrador a la IA (espera máxima {wait} s)...")
         mark = sup.mark()
         sup.submit_task(text)
-        outcome = sup.wait_any(("pending_added", "task_failed", "proposal_rejected",
-                                "task_refused"), since=mark, timeout=300)
-        kind, body = outcome
+        kind, body = sup.wait_any(("pending_added", "task_failed", "proposal_rejected",
+                                   "task_refused"), since=mark, timeout=wait)
         if kind != "pending_added":
-            print(f"No hay propuesta ({kind}): {body.get('code')}")
+            code = str(body.get("code"))
+            print(f"No hay propuesta ({kind}): {code}")
+            if code in TASK_FAILURES:
+                print(TASK_FAILURES[code])
             return 1
         args = body["args"]
         line = "─" * 70
@@ -86,8 +125,8 @@ def run_task(text: str) -> int:
         print(f"Asunto:     {args['subject']}\n")
         print(args["body"])
         print(line)
-        if body["warnings"]:
-            print(f"AVISOS: {', '.join(body['warnings'])}")
+        for w in body["warnings"]:
+            print(f"AVISO: {WARNINGS.get(w, w)}")
         answer = input("¿Aprueba crear este borrador? Escriba 'si' para aprobar: ").strip().lower()
         pid = body["proposal_id"]
         if answer != "si":

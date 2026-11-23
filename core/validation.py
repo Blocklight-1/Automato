@@ -263,11 +263,18 @@ def _script_of(ch: str) -> str | None:
     return "OTHER"
 
 
+# Marcadores que la IA deja para datos que el usuario no dio: [TU NOMBRE],
+# [PENDIENTE: FECHA]... El usuario debe rellenarlos antes de enviar el correo.
+_PLACEHOLDER = re.compile(r"\[[^\[\]\n]{2,60}\]")
+
+
 def content_warnings(text: str) -> list[str]:
     """Señales que NO bloquean pero se muestran al usuario al aprobar."""
     warnings = []
     if _INJECTION_HINTS.search(text):
         warnings.append("possible_prompt_injection")
+    if _PLACEHOLDER.search(text):
+        warnings.append("placeholders_to_fill")
     for word in re.findall(r"\w+", text):
         scripts = {s for s in map(_script_of, word) if s}
         if len(scripts) > 1:

@@ -28,6 +28,28 @@ FAKE_KEY = "nvapi-FAKE-" + secrets.token_hex(16)
 
 class FakeProvider(BaseHTTPRequestHandler):
     seen_auth: list = []
+    seen_anthropic: list = []   # (cabeceras, cuerpo) de las peticiones al dialecto anthropic
+
+    def _anthropic(self, body):
+        FakeProvider.seen_anthropic.append(({k.lower(): v for k, v in self.headers.items()},
+                                            body))
+        if self.headers.get("anthropic-version") is None or \
+                self.headers.get("x-api-key") != FAKE_KEY:
+            return self._json(401, {"type": "error"})
+        if body is None:
+            return self._json(200, {"data": [{"id": "claude-opus-5-5", "type": "model"},
+                                             {"id": "claude-haiku-5-5", "type": "model"}],
+                                    "has_more": False})
+        mode = body["messages"][0]["content"]
+        thinking = {"type": "thinking", "thinking": "t" * 30, "signature": "x"}
+        if mode == "ok":
+            return self._json(200, {"type": "message", "stop_reason": "end_turn", "content": [
+                thinking, {"type": "text", "text": "Hola "}, {"type": "text", "text": "mundo"}]})
+        if mode == "maxtokens":
+            return self._json(200, {"stop_reason": "max_tokens", "content": [thinking]})
+        if mode == "refusal":
+            return self._json(200, {"stop_reason": "refusal", "content": []})
+        return self._json(200, {"stop_reason": "end_turn", "content": [thinking]})
 
     def log_message(self, *a):
         pass
@@ -43,7 +65,9 @@ class FakeProvider(BaseHTTPRequestHandler):
     def do_GET(self):
         FakeProvider.seen_auth.append(self.headers.get("Authorization"))
         route = self.path.split("/")[1]
-        if self.path == "/ok/v1/models":
+        if self.path == "/anth/v1/models":
+            self._anthropic(None)
+        elif self.path == "/ok/v1/models":
             self._json(200, {"object": "list", "data": [
                 {"id": "meta/llama-3.1-8b-instruct"}, {"id": "nvidia/nemotron-x"},
                 {"id": "malo; rm -rf /"}, {"id": "<script>alert(1)</script>"},
@@ -71,11 +95,28 @@ class FakeProvider(BaseHTTPRequestHandler):
         FakeProvider.seen_auth.append(self.headers.get("Authorization"))
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length))
-        if self.path == "/ok/v1/chat/completions":
+        if self.path == "/anth/v1/messages":
+            self._anthropic(body)
+        elif self.path == "/ok/v1/chat/completions":
             self._json(200, {"choices": [{"message": {"role": "assistant",
                        "content": f"eco:{body['model']}:{body.get('max_tokens')}"}}]})
         elif self.path == "/nocontent/v1/chat/completions":
             self._json(200, {"choices": [{"message": {"content": None}}]})
+        elif self.path == "/length/v1/chat/completions":
+            # Modelo de razonamiento que gasta los tokens pensando.
+            self._json(200, {"choices": [{"finish_reason": "length", "message": {
+                "content": '{"to": "a@b.c", "subj', "reasoning_content": "r" * 500}}]})
+        elif self.path == "/thinkonly/v1/chat/completions":
+            self._json(200, {"choices": [{"finish_reason": "stop", "message": {
+                "content": "  ", "reasoning": "r" * 40}}]})
+        elif self.path == "/filtered/v1/chat/completions":
+            self._json(200, {"choices": [{"finish_reason": "content_filter",
+                                          "message": {"content": ""}}]})
+        elif self.path == "/weird/v1/chat/completions":
+            self._json(200, {"choices": [{"finish_reason": "<script>alert(1)</script>",
+                                          "message": {"content": "hola"}}]})
+        elif self.path == "/notext/v1/chat/completions":
+            self._json(200, {"choices": [{"message": {"content": ["a"]}}]})
         else:
             self._json(404, {})
 
@@ -120,6 +161,59 @@ class BaseUrlTests(unittest.TestCase):
             with self.subTest(preset=name):
                 pc.validate_provider(dict(p, model=""))
 
+    def test_anthropic_options_enforced(self):
+        for over in ({"json_mode": True}, {"token_param": "max_completion_tokens"}):
+            with self.subTest(over=over), self.assertRaises(v.ValidationError):
+                pc.validate_provider(dict(pc.PRESETS["anthropic"], model="", **over))
+
+    def test_model_limits_validated(self):
+        cfg = pc.empty().data
+        prov = dict(pc.PRESETS["nvidia"], model="moonshotai/kimi-k3.1-pro")
+        cfg["providers"]["nv"] = prov
+        prov["model_limits"] = {"moonshotai/kimi-k3.1-pro": {"timeout_seconds": 300,
+                                                             "max_output_tokens": 8000}}
+        pc.parse(json.dumps(cfg).encode())
+        for bad in ({"x y": {"timeout_seconds": 30}},          # nombre de modelo no válido
+                    {"m": {"timeout_seconds": 601}},           # fuera de rango
+                    {"m": {"timeout_seconds": 4}},
+                    {"m": {"max_output_tokens": 100000}},
+                    {"m": {"requests_per_day": 10}},           # no ajustable por modelo
+                    {"m": {}},
+                    {"m": "300"}):
+            prov["model_limits"] = bad
+            with self.subTest(bad=bad), self.assertRaises(v.ValidationError):
+                pc.parse(json.dumps(cfg).encode())
+
+    def test_effective_limits_and_task_wait(self):
+        lim = dict(pc.DEFAULT_LIMITS)
+        prov = dict(pc.PRESETS["nvidia"], model="a",
+                    model_limits={"a": {"timeout_seconds": 200}, "b": {"max_output_tokens": 99}})
+        eff = pc.effective_limits(lim, prov)
+        self.assertEqual((eff["timeout_seconds"], eff["max_output_tokens"]), (200, 2000))
+        self.assertEqual(eff["requests_per_minute"], lim["requests_per_minute"])
+        self.assertEqual(pc.effective_limits(lim, dict(prov, model="c")), lim)
+        self.assertEqual(pc.effective_limits(lim, None), lim)
+        # La espera de la tarea cubre todas las llamadas que permite el Bridge.
+        from core import security_bridge
+        self.assertEqual(pc.MAX_LLM_CALLS_PER_TASK, security_bridge.MAX_LLM_CALLS_PER_TASK)
+        self.assertGreater(pc.task_wait_seconds(eff), 200 * pc.MAX_LLM_CALLS_PER_TASK)
+
+    def test_non_chat_models_detected(self):
+        for model, kind in (("nvidia/nv-embedqa-e5-v5", "embeddings"), ("baai/bge-m3", "embeddings"),
+                            ("nvidia/llama-3.2-nv-rerankqa-1b-v2", "reranking"),
+                            ("meta/llama-guard-4-12b", "filtro de seguridad"),
+                            ("nvidia/nemotron-content-safety-reasoning-4b", "filtro de seguridad"),
+                            ("openai/whisper-large-v3", "audio"),
+                            ("stabilityai/stable-diffusion-3-medium", "imagen"),
+                            ("nvidia/nemoretriever-parse", "lectura de documentos (OCR)")):
+            with self.subTest(model=model):
+                self.assertEqual(pc.non_chat_kind(model), kind)
+        for model in ("nvidia/nemotron-3.5-lightning-30b-a3b", "moonshotai/kimi-k3.1-pro",
+                      "mistralai/mistral-large-4-1t-a52b", "google/gemma-4-31b-it",
+                      "meta/llama-3.2-90b-vision-instruct", "deepseek-ai/deepseek-r1"):
+            with self.subTest(model=model):
+                self.assertIsNone(pc.non_chat_kind(model))
+
     def test_config_rejects_unknown_fields_and_key_in_file(self):
         cfg = pc.empty().data
         cfg["providers"]["x1"] = dict(pc.PRESETS["nvidia"], model="", api_key="nvapi-123")
@@ -135,11 +229,77 @@ class HttpClientTests(ProviderTestBase):
 
     def test_chat_completion(self):
         p = dict(pc.PRESETS["nvidia"], model="meta/llama-3.1-8b-instruct")
-        text = dialects.complete(self.client(), p, [{"role": "user", "content": "hola"}], 123)
+        text, info = dialects.complete(self.client(), p, [{"role": "user", "content": "hola"}],
+                                       123)
         self.assertEqual(text, "eco:meta/llama-3.1-8b-instruct:123")
+        self.assertEqual(info, {"finish_reason": "none", "reasoning_chars": 0})
+
+    def test_empty_responses_diagnosed(self):
+        """Punto 1: distinguir por qué una respuesta no trae texto útil."""
+        p = dict(pc.PRESETS["nvidia"], model="m")
+        for route, code, detail in (
+                ("length", "max_tokens_reached", {"finish_reason": "length",
+                                                  "reasoning_chars": 500}),
+                ("thinkonly", "empty_content", {"finish_reason": "stop",
+                                                "reasoning_chars": 40}),
+                ("nocontent", "empty_content", {"finish_reason": "none",
+                                                "reasoning_chars": 0}),
+                ("filtered", "content_filtered", {"finish_reason": "content_filter",
+                                                  "reasoning_chars": 0}),
+                ("notext", "unexpected_response", {"finish_reason": "none",
+                                                   "reasoning_chars": 0})):
+            with self.subTest(route=route), self.assertRaises(ProviderError) as cm:
+                dialects.complete(self.client(route), p, [], 10)
+            self.assertEqual((cm.exception.code, cm.exception.detail), (code, detail))
+
+    def anth_client(self):
+        return PinnedClient(self.base("anth"), api_key=FAKE_KEY, timeout=5,
+                            max_response_bytes=1024 * 1024,
+                            **dialects.client_options("anthropic"))
+
+    def test_anthropic_dialect(self):
+        """Punto 6: cabeceras x-api-key y anthropic-version, system de primer nivel."""
+        self.assertEqual(dialects.list_models(self.anth_client(), "anthropic"),
+                         ["claude-haiku-5-5", "claude-opus-5-5"])
+        headers, _ = FakeProvider.seen_anthropic[-1]
+        self.assertEqual(headers["anthropic-version"], dialects.ANTHROPIC_VERSION)
+        self.assertNotIn("authorization", headers)      # la clave solo va en x-api-key
+        p = dict(pc.PRESETS["anthropic"], model="claude-opus-5-5")
+        msgs = [{"role": "system", "content": "reglas"}, {"role": "user", "content": "ok"},
+                {"role": "assistant", "content": "previo"}, {"role": "user", "content": "otra"}]
+        text, info = dialects.complete(self.anth_client(), p, msgs, 4000)
+        self.assertEqual((text, info), ("Hola mundo", {"finish_reason": "stop",
+                                                       "reasoning_chars": 30}))
+        _, body = FakeProvider.seen_anthropic[-1]
+        self.assertEqual(body["system"], "reglas")
+        self.assertEqual([m["role"] for m in body["messages"]], ["user", "assistant", "user"])
+        self.assertEqual(body["max_tokens"], 4000)
+        self.assertEqual(sorted(body), ["max_tokens", "messages", "model", "system"])
+
+    def test_anthropic_failures_diagnosed(self):
+        p = dict(pc.PRESETS["anthropic"], model="claude-opus-5-5")
+        for mode, code, finish in (("maxtokens", "max_tokens_reached", "length"),
+                                   ("refusal", "content_filtered", "content_filter"),
+                                   ("thinkonly", "empty_content", "stop")):
+            with self.subTest(mode=mode), self.assertRaises(ProviderError) as cm:
+                dialects.complete(self.anth_client(), p, [{"role": "user", "content": mode}], 10)
+            self.assertEqual((cm.exception.code, cm.exception.detail["finish_reason"]),
+                             (code, finish))
+        # Con la cabecera de OpenAI (Bearer) el proveedor rechaza la clave.
         with self.assertRaises(ProviderError) as cm:
-            dialects.complete(self.client("nocontent"), p, [], 10)
-        self.assertEqual(cm.exception.code, "unexpected_response")
+            dialects.list_models(self.client("anth"), "anthropic")
+        self.assertEqual(cm.exception.code, "unauthorized")
+
+    def test_client_rejects_unknown_headers(self):
+        for kw in ({"auth": "cookie"}, {"extra_headers": {"Host": "evil.example"}}):
+            with self.subTest(kw=kw), self.assertRaises(ValueError):
+                PinnedClient(self.base(), api_key=FAKE_KEY, timeout=5,
+                             max_response_bytes=1024, **kw)
+
+    def test_unknown_finish_reason_not_logged_verbatim(self):
+        p = dict(pc.PRESETS["nvidia"], model="m")
+        text, info = dialects.complete(self.client("weird"), p, [], 10)
+        self.assertEqual((text, info["finish_reason"]), ("hola", "other"))
 
     def assertCode(self, route, code, **kw):
         with self.assertRaises(ProviderError) as cm:
@@ -236,6 +396,39 @@ class CliTests(ProviderTestBase):
                   (self.data.audit_dir / "config.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual(events, ["provider_added", "models_listed", "models_listed",
                                   "provider_selected", "limits_changed", "provider_removed"])
+
+    def test_model_limits_command(self):
+        self.cli.add("fake", None, self.base(), "Proveedor falso", None, None, False,
+                     read_key=lambda _: FAKE_KEY)
+        with self.assertRaises(CliError):                 # sin modelo elegido
+            self.cli.model_limits(120, None, False)
+        self.cli.select("fake", "nvidia/nemotron-x")
+        self.cli.model_limits(180, 8000, False)
+        p = pc.load(self.data.config_dir).provider("fake")
+        self.assertEqual(p["model_limits"], {"nvidia/nemotron-x": {"timeout_seconds": 180,
+                                                                   "max_output_tokens": 8000}})
+        for bad in ((601, None), (None, 10), (None, None)):
+            with self.subTest(bad=bad), self.assertRaises(CliError):
+                self.cli.model_limits(*bad, False)
+        # Un valor rechazado no deja cambios a medias.
+        self.assertEqual(pc.load(self.data.config_dir).provider("fake")["model_limits"],
+                         p["model_limits"])
+        self.cli.model_limits(None, None, True)
+        self.assertNotIn("model_limits", pc.load(self.data.config_dir).provider("fake"))
+        events = [json.loads(l)["event"] for l in
+                  (self.data.audit_dir / "config.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(events.count("model_limits_changed"), 2)
+
+    def test_select_warns_on_non_chat_model(self):
+        self.cli.add("fake", None, self.base(), "Proveedor falso", None, None, False,
+                     read_key=lambda _: FAKE_KEY)
+        self.cli.select("fake", "nvidia/nemotron-x")
+        self.cli.select("fake", "nvidia/nv-embedqa-e5-v5", ask=lambda _: "no")
+        self.assertEqual(pc.load(self.data.config_dir).provider("fake")["model"],
+                         "nvidia/nemotron-x")
+        self.cli.select("fake", "nvidia/nv-embedqa-e5-v5", ask=lambda _: "si")
+        self.assertEqual(pc.load(self.data.config_dir).provider("fake")["model"],
+                         "nvidia/nv-embedqa-e5-v5")
 
     def test_bad_inputs_rejected(self):
         with self.assertRaises(CliError):

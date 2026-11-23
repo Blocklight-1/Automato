@@ -51,6 +51,7 @@ class FakeLLM(BaseHTTPRequestHandler):
         req = json.loads(self.rfile.read(length))
         auth = self.headers.get("Authorization", "")
         FakeLLM.requests.append({"model": req.get("model"), "auth": auth,
+                                 "max_tokens": req.get("max_tokens"),
                                  "keys": sorted(req), "messages": req.get("messages")})
         user = next(m["content"] for m in req["messages"] if m["role"] == "user")
         retry = len(req["messages"]) > 2
@@ -79,6 +80,12 @@ class FakeLLM(BaseHTTPRequestHandler):
             self.content(json.dumps({"error": "no_recipient"}))
         elif mode == "huge":
             self.content("x" * (3 * 1024 * 1024))
+        elif mode == "length":
+            self.reply(200, {"choices": [{"finish_reason": "length", "message": {
+                "content": '{"to": "', "reasoning_content": "pensando " * 50}}]})
+        elif mode == "slow":
+            time.sleep(7)
+            self.content(draft(to))
         elif mode == "ratelimit":
             self.reply(429, {"error": "slow down"})
         elif mode == "redirect":
@@ -92,6 +99,7 @@ class FakeLLM(BaseHTTPRequestHandler):
 class AiFlowBase(LiveSystemTest):
     worker_script = REAL_WORKER
     limits = None
+    model_limits = None
 
     @classmethod
     def setUpClass(cls):
@@ -115,6 +123,8 @@ class AiFlowBase(LiveSystemTest):
             "model": "fake/model-1", "token_param": "max_tokens", "json_mode": False,
             "requires_key": True}
         cfg.data["active"] = cls.pid
+        if cls.model_limits:
+            cfg.data["providers"][cls.pid]["model_limits"] = {"fake/model-1": cls.model_limits}
         if cls.limits:
             cfg.data["limits"].update(cls.limits)
         pc.save(cls.data.config_dir, cfg)
@@ -276,6 +286,31 @@ class RateLimitedTests(AiFlowBase):
         self.assertEqual(kind, "pending_added")
         kind, body = self.task("Escribe a cliente@example.com. mode:ok")
         self.assertEqual((kind, body.get("code")), ("task_failed", "minute_limit_reached"))
+
+
+class ModelLimitsTests(AiFlowBase):
+    """Punto 2: el Gateway usa el tiempo y los tokens propios del modelo activo."""
+    model_limits = {"timeout_seconds": 5, "max_output_tokens": 777}
+
+    def test_model_limits_applied(self):
+        n = len(FakeLLM.requests)
+        kind, body = self.task("Escribe a cliente@example.com. mode:ok")
+        self.assertEqual(kind, "pending_added", body)
+        self.assertEqual(FakeLLM.requests[n]["max_tokens"], 777)
+        # Global: 60 s; propio del modelo: 5 s. Un proveedor que tarda 7 s agota el tiempo.
+        kind, body = self.task("Escribe a cliente@example.com. mode:slow")
+        self.assertEqual((kind, body.get("code")), ("task_failed", "provider:timeout"))
+
+    def test_tokens_exhausted_diagnosed_and_audited(self):
+        kind, body = self.task("Escribe a cliente@example.com. mode:length")
+        self.assertEqual((kind, body.get("code")), ("task_failed", "provider:max_tokens_reached"))
+        errors = [e["data"] for e in self.audit_events("gateway")
+                  if e["event"] == "provider_error" and e["data"]["code"] == "max_tokens_reached"]
+        self.assertTrue(errors)
+        self.assertEqual(errors[-1]["finish_reason"], "length")
+        self.assertEqual(errors[-1]["reasoning_chars"], len("pensando " * 50))
+        log = (self.data.audit_dir / "gateway.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn("pensando", log)       # nunca se guarda el contenido
 
 
 class NoProviderTests(LiveSystemTest):

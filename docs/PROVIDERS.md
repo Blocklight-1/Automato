@@ -13,7 +13,8 @@ Desde `C:\dev\Automato`, en una terminal normal de Windows:
 | `python -I main.py provider models nvidia` | Lista los modelos disponibles para tu clave |
 | `python -I main.py provider select nvidia` | Muestra la lista numerada y eliges el modelo |
 | `python -I main.py provider select nvidia --model <id>` | Elige un modelo escribiendo su nombre |
-| `python -I main.py provider limits --rpm 30 --rpd 1000 --max-tokens 2000 --timeout 60` | Ajusta los límites |
+| `python -I main.py provider limits --rpm 30 --rpd 1000 --max-tokens 2000 --timeout 60` | Ajusta los límites globales |
+| `python -I main.py provider model-limits --timeout 180 --max-tokens 8000` | Tiempo de espera y tokens propios del modelo activo (prevalecen sobre los globales; `--model` y `--provider` para otro; `--reset` para volver a los globales) |
 | `python -I main.py provider set-key nvidia` | Sustituye la clave |
 | `python -I main.py provider remove nvidia` | Elimina el proveedor y su clave |
 
@@ -24,7 +25,7 @@ Las claves se guardan en Windows Credential Manager (`Automato/provider/<id>/api
 | Dialecto | Estado | Proveedores |
 |---|---|---|
 | `openai_compatible` | Implementado y probado con un proveedor falso local | NVIDIA NIM, OpenAI, Gemini (capa de compatibilidad, beta), Ollama, LM Studio y cualquier API compatible |
-| `anthropic` | **Pendiente**: la documentación consultada era contradictoria sobre la cabecera de autenticación | Anthropic |
+| `anthropic` | Implementado y probado con un proveedor falso local; **sin probar con una clave real** | Anthropic (`provider add claude --preset anthropic`) |
 
 ## Fuentes oficiales consultadas (23-11-2026)
 
@@ -43,7 +44,13 @@ Las claves se guardan en Windows Credential Manager (`Automato/provider/<id>/api
 - **Ollama:**
   - `http://localhost:11434/v1` es compatible con OpenAI, con `/v1/models` y `max_tokens`. Ignora la clave.
   - Fuente: docs.ollama.com/openai.
-- **Anthropic:** `GET /v1/models` y `POST /v1/messages` confirmados, pero hay dudas sobre las cabeceras. No implementado.
+- **Anthropic** (referencia oficial de la API de Claude, revisada el 23-11-2026):
+  - `POST https://api.anthropic.com/v1/messages` con las cabeceras `x-api-key: <clave>` (no `Authorization: Bearer`), `anthropic-version: 2026-10-21` y `content-type: application/json`.
+  - `max_tokens` es obligatorio. `system` va como campo de primer nivel, no como mensaje. `messages` solo admite `user` y `assistant`.
+  - Con la versión `2026-10-21` se rechazan `temperature`, `top_p` y `top_k`; Automato no los envía.
+  - La respuesta trae `content[]` con bloques `text` y `thinking` (este suele venir vacío) y `stop_reason`, que puede ser `end_turn`, `max_tokens`, `stop_sequence`, `refusal`, etc.
+  - `GET /v1/models` devuelve `data[].id` paginado; Automato lee solo la primera página.
+  - Los modelos actuales razonan siempre y el razonamiento cuenta en `max_tokens`. Recomendado: `provider model-limits --max-tokens 16000`.
 
 ## Cómo usa Automato la IA
 
@@ -57,6 +64,7 @@ Usuario ─tarea─▶ Supervisor ─▶ Bridge ─▶ AI Worker (AppContainer, 
 - El Worker solo envía **mensajes de texto**. No existe ningún campo para elegir el proveedor, el modelo, la dirección o los tokens; si lo intenta, se considera una violación del protocolo y el Worker se reinicia.
 - El Bridge limita cada tarea a 3 llamadas al modelo, una a la vez y con 14 000 caracteres como máximo, y registra en la auditoría el proveedor y el modelo usados, sin guardar el contenido.
 - El Gateway aplica los límites por minuto y por día, y borra la API key si el proveedor la devuelve dentro del texto.
+- Al elegir un modelo cuyo nombre indica que no es de chat (embeddings, reranking, filtro de seguridad, imagen, audio, OCR, reward), `provider select` avisa y pide confirmación. Se deduce solo del nombre.
 - **El destinatario debe aparecer escrito por el usuario en la tarea.** Si el modelo propone otra dirección, por error o por una inyección de prompt, la propuesta se rechaza (`recipient_not_in_task`).
 - El borrador sale en el idioma de la tarea y queda pendiente de aprobación expresa.
 - Cambiar de proveedor o de modelo surte efecto al reiniciar Automato. Cada ejecución de `main.py task` arranca de nuevo, así que lo aplica al momento.

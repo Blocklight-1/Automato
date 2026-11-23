@@ -23,10 +23,12 @@ from core.redaction import REGISTRY
 
 
 class ProviderError(Exception):
-    def __init__(self, code: str, status: int | None = None):
+    def __init__(self, code: str, status: int | None = None, detail: dict | None = None):
         super().__init__(code)
         self.code = code
         self.status = status
+        # Solo metadatos seguros (códigos y longitudes), nunca contenido.
+        self.detail = detail or {}
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -40,13 +42,26 @@ def _status_code(status: int) -> str:
             429: "rate_limited"}.get(status, "server_error" if status >= 500 else "http_error")
 
 
+AUTH_STYLES = ("bearer", "x-api-key")
+# Cabeceras fijas que un dialecto puede añadir (nunca las elige el proveedor ni la IA).
+ALLOWED_EXTRA_HEADERS = frozenset({"anthropic-version"})
+
+
 class PinnedClient:
     def __init__(self, base_url: str, *, api_key: str | None, timeout: int,
-                 max_response_bytes: int):
+                 max_response_bytes: int, auth: str = "bearer",
+                 extra_headers: dict | None = None):
+        if auth not in AUTH_STYLES:
+            raise ValueError("auth")
+        extra_headers = dict(extra_headers or {})
+        if set(extra_headers) - ALLOWED_EXTRA_HEADERS:
+            raise ValueError("extra_headers")
         self.base = urlsplit(base_url)
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.max_bytes = max_response_bytes
+        self._auth = auth
+        self._extra = extra_headers
         self._key = api_key
         if api_key:
             REGISTRY.register(api_key)
@@ -74,8 +89,13 @@ class PinnedClient:
         req.add_header("Accept", "application/json")
         if data is not None:
             req.add_header("Content-Type", "application/json")
+        for name, value in self._extra.items():
+            req.add_header(name, value)
         if self._key:
-            req.add_header("Authorization", f"Bearer {self._key}")
+            if self._auth == "x-api-key":
+                req.add_header("x-api-key", self._key)
+            else:
+                req.add_header("Authorization", f"Bearer {self._key}")
         try:
             with self._opener.open(req, timeout=self.timeout) as resp:
                 raw = resp.read(self.max_bytes + 1)

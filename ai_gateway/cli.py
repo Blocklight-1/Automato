@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import sys
 
 from ai_gateway import dialects
@@ -90,7 +91,8 @@ class ProviderCli:
             key = raw.decode("utf-8")
         lim = self.cfg.limits
         return PinnedClient(p["base_url"], api_key=key, timeout=lim["timeout_seconds"],
-                            max_response_bytes=lim["max_response_kib"] * 1024)
+                            max_response_bytes=lim["max_response_kib"] * 1024,
+                            **dialects.client_options(p["dialect"]))
 
     # ------------------------------------------------------------ comandos
     def add(self, pid: str, preset: str | None, base_url: str | None, name: str | None,
@@ -160,13 +162,21 @@ class ProviderCli:
             if not ids:
                 raise CliError("El proveedor no ha devuelto modelos. Indíquelo con --model.")
             for i, mid in enumerate(ids, 1):
-                print(f"{i:4}  {mid}")
+                kind = pc.non_chat_kind(mid)
+                print(f"{i:4}  {mid}" + (f"   (no es de chat: {kind})" if kind else ""))
             choice = ask("Número del modelo: ").strip()
             if not choice.isdigit() or not 1 <= int(choice) <= len(ids):
                 raise CliError("Selección no válida.")
             model = ids[int(choice) - 1]
         if not pc.MODEL_ID.fullmatch(model):
             raise CliError("Nombre de modelo no válido.")
+        kind = pc.non_chat_kind(model)
+        if kind:
+            print(f"AVISO: por su nombre, '{model}' parece un modelo de {kind}, no de chat: "
+                  "probablemente no sepa redactar correos.")
+            if ask("¿Elegirlo de todas formas? Escriba 'si': ").strip().lower() != "si":
+                print("Cancelado. No se ha cambiado el modelo.")
+                return
         p["model"] = model
         self.cfg.data["active"] = pid
         self._save("provider_selected", provider=pid, model=model)
@@ -186,6 +196,49 @@ class ProviderCli:
             self.cfg.data["limits"] = old
             raise CliError("Valor fuera de rango (ver: provider show).") from None
         self._save("limits_changed", before=old, after=lim)
+        self.show()
+
+    def model_limits(self, timeout, max_tokens, reset: bool,
+                     pid: str | None = None, model: str | None = None) -> None:
+        """Tiempo de espera y tokens para un modelo concreto (por defecto, el
+        activo). Prevalecen sobre los límites globales."""
+        if pid is None:
+            active = self.cfg.active()
+            if not active:
+                raise CliError("No hay proveedor activo. Use: provider select <id>")
+            pid = active[0]
+        p = self._get(pid)
+        model = model or p["model"]
+        if not model or not pc.MODEL_ID.fullmatch(model):
+            raise CliError("Indique un modelo válido con --model (o elija uno con provider select).")
+        old = {m: dict(lim) for m, lim in p.get("model_limits", {}).items()}
+        per_model = {m: dict(lim) for m, lim in old.items()}
+        if reset:
+            per_model.pop(model, None)
+        else:
+            if timeout is None and max_tokens is None:
+                raise CliError("Indique --timeout, --max-tokens o --reset.")
+            lim = per_model.setdefault(model, {})
+            if timeout is not None:
+                lim["timeout_seconds"] = timeout
+            if max_tokens is not None:
+                lim["max_output_tokens"] = max_tokens
+        if per_model:
+            p["model_limits"] = per_model
+        else:
+            p.pop("model_limits", None)
+        try:
+            pc.parse(json.dumps(self.cfg.data).encode())
+        except v.ValidationError:
+            if old:
+                p["model_limits"] = old
+            else:
+                p.pop("model_limits", None)
+            raise CliError(f"Valor fuera de rango: tiempo {pc.TIMEOUT_RANGE[0]}-"
+                           f"{pc.TIMEOUT_RANGE[1]} s, tokens {pc.TOKENS_RANGE[0]}-"
+                           f"{pc.TOKENS_RANGE[1]}.") from None
+        self._save("model_limits_changed", provider=pid, model=model,
+                   before=old.get(model, {}), after=per_model.get(model, {}))
         self.show()
 
     def remove(self, pid: str, ask=input) -> None:
@@ -217,6 +270,18 @@ class ProviderCli:
               f"   (usadas hoy: {usage['today']})")
         print(f"  Tokens máximos por respuesta {lim['max_output_tokens']:>8}   --max-tokens")
         print(f"  Tiempo máximo de espera (s)  {lim['timeout_seconds']:>8}   --timeout")
+        if active and active[1]["model"]:
+            p = active[1]
+            own = p.get("model_limits", {}).get(p["model"], {})
+            eff = pc.effective_limits(lim, p)
+            print(f"\nMODELO ACTIVO {p['model']}  (ajustable con: provider model-limits ...)")
+            for key, label, flag in (
+                    ("max_output_tokens", "Tokens máximos por respuesta", "--max-tokens"),
+                    ("timeout_seconds", "Tiempo máximo de espera (s) ", "--timeout")):
+                origin = "propio del modelo" if key in own else "global"
+                print(f"  {label} {eff[key]:>8}   {flag}   ({origin})")
+            print(f"  Espera máxima de una tarea   {pc.task_wait_seconds(eff):>8} s   "
+                  f"({pc.MAX_LLM_CALLS_PER_TASK} llamadas como máximo)")
         print("\nPROVEEDORES")
         if not self.cfg.data["providers"]:
             print("  (ninguno)")
@@ -226,6 +291,13 @@ class ProviderCli:
             mark = "*" if pid == self.cfg.active_id else " "
             print(f" {mark} {pid:<12} {p['name']}")
             print(f"     dirección: {p['base_url']}   clave: {key}   modelo: {p['model'] or '-'}")
+            for m, ml in sorted(p.get("model_limits", {}).items()):
+                parts = []
+                if "timeout_seconds" in ml:
+                    parts.append(f"{ml['timeout_seconds']} s")
+                if "max_output_tokens" in ml:
+                    parts.append(f"{ml['max_output_tokens']} tokens")
+                print(f"     límites de {m}: {', '.join(parts)}")
 
     @staticmethod
     def _explain(e: ProviderError) -> str:
@@ -274,6 +346,13 @@ def build_parser() -> argparse.ArgumentParser:
     lim.add_argument("--rpd", type=int)
     lim.add_argument("--max-tokens", type=int)
     lim.add_argument("--timeout", type=int)
+    ml = sub.add_parser("model-limits",
+                        help="tiempo de espera y tokens de un modelo (por defecto, el activo)")
+    ml.add_argument("--timeout", type=int, help="segundos de espera por respuesta")
+    ml.add_argument("--max-tokens", type=int, help="tokens máximos por respuesta")
+    ml.add_argument("--reset", action="store_true", help="volver a los límites globales")
+    ml.add_argument("--provider", dest="pid")
+    ml.add_argument("--model")
     r = sub.add_parser("remove", help="eliminar proveedor y su clave")
     r.add_argument("id")
     return ap
@@ -307,6 +386,8 @@ def main(argv: list[str]) -> int:
             cli.select(args.id, args.model)
         elif args.cmd == "limits":
             cli.limits(args.rpm, args.rpd, args.max_tokens, args.timeout)
+        elif args.cmd == "model-limits":
+            cli.model_limits(args.timeout, args.max_tokens, args.reset, args.pid, args.model)
         elif args.cmd == "remove":
             cli.remove(args.id)
     except CliError as e:

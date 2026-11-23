@@ -172,6 +172,14 @@ class ProposalTests(unittest.TestCase):
                                         valid_args(body="Pague en su bаnco habitual"), DEFAULT)
         self.assertIn("mixed_scripts", warnings)
 
+    def test_placeholder_warning(self):
+        body = "Hola,\n\nLe confirmo la visita el [PENDIENTE: FECHA].\n\nSaludos,\n[TU NOMBRE]"
+        _, warnings = validate_proposal("gmail.create_draft", valid_args(body=body), DEFAULT)
+        self.assertIn("placeholders_to_fill", warnings)
+        _, warnings = validate_proposal("gmail.create_draft",
+                                        valid_args(body="Hola,\n\nTodo listo [x].\n\nAna"), DEFAULT)
+        self.assertNotIn("placeholders_to_fill", warnings)
+
 
 class PolicyTests(unittest.TestCase):
     def test_default_policy_valid(self):
