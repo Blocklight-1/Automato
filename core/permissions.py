@@ -1,0 +1,155 @@
+"""Operaciones permitidas y política del usuario.
+
+SEGURIDAD:
+* La lista de operaciones (OPERATIONS) está en el código. No existe ningún
+  mensaje que permita a la IA añadir, activar o ampliar operaciones.
+* La política (qué operaciones están activas, dominios permitidos, límites) la
+  define el USUARIO en policy.json, en su carpeta de datos con ACL restrictiva
+  que el AppContainer no puede leer ni escribir. La IA no participa.
+* validate_proposal() es la única puerta para convertir una propuesta de la IA
+  en una operación. La usan el Security Bridge y, de nuevo e independientemente,
+  el conector (defensa en profundidad).
+
+Fase 1: solo existe gmail.create_draft (crear BORRADOR; no hay operación de
+envío en ninguna parte del código).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from common.ipc import canonical_dumps, strict_loads
+from core import validation as v
+
+DEFAULTS_FILE = Path(__file__).resolve().parent.parent / "config" / "defaults.json"
+MAX_POLICY_BYTES = 64 * 1024
+
+_DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}")
+
+
+@dataclass(frozen=True)
+class OperationSpec:
+    name: str
+    connector: str
+    args_schema: v.Obj
+    description: str
+
+
+OPERATIONS: dict[str, OperationSpec] = {
+    "gmail.create_draft": OperationSpec(
+        name="gmail.create_draft",
+        connector="gmail",
+        args_schema=v.Obj(required={
+            "to": v.Str(min_len=3, max_len=254),
+            "subject": v.Str(min_len=1, max_len=200),
+            "body": v.Str(min_len=1, max_len=20000, multiline=True),
+        }),
+        description="Crear un borrador en Gmail (no se envía).",
+    ),
+}
+
+_DOMAIN_LIST = v.Array(item=v.Str(min_len=4, max_len=253, pattern=_DOMAIN), max_items=200)
+
+POLICY_SCHEMA = v.Obj(required={
+    "version": v.Int(min_value=1, max_value=1),
+    "operations": v.Obj(optional={
+        name: v.Obj(required={"enabled": v.Bool(), "max_per_day": v.Int(0, 500)})
+        for name in OPERATIONS
+    }),
+    "recipients": v.Obj(required={"allowed_domains": _DOMAIN_LIST,
+                                  "blocked_domains": _DOMAIN_LIST}),
+    "links": v.Obj(required={"allowed_domains": _DOMAIN_LIST}),
+    "approval_ttl_seconds": v.Int(min_value=30, max_value=1800),
+    "limits": v.Obj(required={
+        "max_pending": v.Int(1, 100),
+        "max_proposals_per_task": v.Int(1, 10),
+        "max_task_chars": v.Int(1, 20000),
+    }),
+})
+
+
+@dataclass(frozen=True)
+class Policy:
+    data: dict
+    sha256: str
+
+    def operation_enabled(self, name: str) -> bool:
+        op = self.data["operations"].get(name)
+        return bool(op and op["enabled"])
+
+    def max_per_day(self, name: str) -> int:
+        op = self.data["operations"].get(name)
+        return op["max_per_day"] if op else 0
+
+    @property
+    def ttl(self) -> int:
+        return self.data["approval_ttl_seconds"]
+
+    @property
+    def limits(self) -> dict:
+        return self.data["limits"]
+
+
+def parse_policy(raw: bytes) -> Policy:
+    if len(raw) > MAX_POLICY_BYTES:
+        raise v.ValidationError("policy_too_large")
+    data = strict_loads(raw)
+    v.check(POLICY_SCHEMA, data, "$policy")
+    return Policy(data=data, sha256=hashlib.sha256(canonical_dumps(data)).hexdigest())
+
+
+def load_policy(path: Path) -> Policy:
+    """Carga la política del usuario; si no existe, usa la predeterminada."""
+    source = path if path.exists() else DEFAULTS_FILE
+    return parse_policy(source.read_bytes())
+
+
+def write_default_policy(path: Path) -> None:
+    if not path.exists():
+        policy = parse_policy(DEFAULTS_FILE.read_bytes())
+        path.write_text(json.dumps(policy.data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def validate_proposal(operation, args, policy: Policy) -> tuple[dict, list[str]]:
+    """Valida una propuesta y devuelve (contenido_canónico, avisos).
+
+    El contenido canónico es exactamente lo que verá el usuario, lo que firmará
+    su aprobación y lo que ejecutará el conector.
+    Lanza ValidationError con un código estable si algo no es aceptable.
+    """
+    if type(operation) is not str or operation not in OPERATIONS:
+        raise v.ValidationError("unknown_operation")
+    if not policy.operation_enabled(operation):
+        raise v.ValidationError("operation_disabled")
+    spec = OPERATIONS[operation]
+    if type(args) is not dict:
+        raise v.ValidationError("expected_object", "$.args")
+    normalized = {k: (v.normalize_text(x) if type(x) is str else x) for k, x in args.items()}
+    v.check(spec.args_schema, normalized, "$.args")
+
+    if operation == "gmail.create_draft":
+        normalized["to"] = v.validate_email(normalized["to"])
+        domain = normalized["to"].split("@")[1]
+        rec = policy.data["recipients"]
+        if v.domain_matches(domain, rec["blocked_domains"]):
+            raise v.ValidationError("recipient_blocked", "$.args.to")
+        if rec["allowed_domains"] and not v.domain_matches(domain, rec["allowed_domains"]):
+            raise v.ValidationError("recipient_not_allowed", "$.args.to")
+        if not normalized["subject"].strip() or not normalized["body"].strip():
+            raise v.ValidationError("empty_text")
+        allowed_links = policy.data["links"]["allowed_domains"]
+        for fld in ("subject", "body"):
+            v.check_no_code(normalized[fld], f"$.args.{fld}")
+            v.check_links(normalized[fld], allowed_links, f"$.args.{fld}")
+        warnings = v.content_warnings(normalized["subject"] + "\n" + normalized["body"])
+    else:  # pragma: no cover - no hay más operaciones en la Fase 1
+        raise v.ValidationError("unknown_operation")
+
+    return {"operation": operation, "args": normalized}, warnings
+
+
+def content_hash(canonical: dict) -> str:
+    return hashlib.sha256(canonical_dumps(canonical)).hexdigest()

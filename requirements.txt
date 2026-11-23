@@ -1,0 +1,2 @@
+# Fase 1: ninguna dependencia externa (solo la biblioteca estándar de Python).
+# Cada dependencia que se añada en fases posteriores se justificará aquí.

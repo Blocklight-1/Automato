@@ -1,0 +1,274 @@
+"""Supervisor: arranca y vigila los procesos y representa al usuario.
+
+Es el proceso donde vivirÃ¡ la interfaz grÃ¡fica (Fase 3). Responsabilidades:
+* Preparar carpetas con ACL restrictiva y el AppContainer del Worker.
+* Crear los pipes anÃ³nimos Bridge<->Conector y lanzar Bridge y Conector dentro
+  de un Job Object (si el Supervisor muere, mueren todos).
+* Generar la clave de aprobaciÃ³n (solo en memoria) y entregarla al conector.
+* Firmar las aprobaciones humanas. En la Fase 1 no hay interfaz: las pruebas
+  llaman a approve() en nombre del usuario. En la Fase 3 la llamarÃ¡ la
+  interfaz despuÃ©s de mostrar el contenido y recibir la confirmaciÃ³n expresa.
+
+SEGURIDAD: el AI Worker no es hijo directo del Supervisor ni comparte ningÃºn
+canal con Ã©l ni con el conector; lo lanza el Bridge dentro del AppContainer.
+"""
+from __future__ import annotations
+
+import msvcrt
+import os
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from common.ipc import Channel, ChannelClosed, ProtocolError, canonical_dumps
+from core import approvals, paths, permissions, winsec
+from core.audit_log import KEY_NAME, AuditLog
+from core.redaction import REGISTRY
+
+CREATE_NO_WINDOW = 0x08000000
+CONTROL_OUT_TYPES = frozenset({
+    "ready", "worker_state", "task_accepted", "task_refused", "task_failed",
+    "pending_added", "proposal_rejected", "approval_refused", "executed", "rejected",
+    "pending_expired", "status", "connector_state", "error"})
+
+
+class SupervisorError(Exception):
+    pass
+
+
+class Supervisor:
+    def __init__(self, data: paths.DataPaths, *, ac_name: str = paths.PRODUCTION_APPCONTAINER,
+                 audit_key: str = KEY_NAME, worker_script: Path | None = None,
+                 connector_script: Path | None = None,
+                 extra_sandbox_dirs: tuple[Path, ...] = (),
+                 breaker_max: int = 3, breaker_window: float = 600.0):
+        self.data = data
+        self.ac_name = ac_name
+        self.audit_key = audit_key
+        self.worker_script = worker_script or paths.CODE_ROOT / "ai_engine" / "worker.py"
+        self.connector_script = connector_script or paths.CODE_ROOT / "connectors" / "host.py"
+        self.extra_sandbox_dirs = extra_sandbox_dirs
+        self.breaker = (breaker_max, breaker_window)
+        self.pending: dict[str, dict] = {}
+        self.history: list[tuple[str, dict]] = []
+        self._cond = threading.Condition()
+        self._lock = self._cond
+        self.bridge_lost = False
+        self._stopping = False
+        self.bridge: subprocess.Popen | None = None
+        self.connector: subprocess.Popen | None = None
+        self.control: Channel | None = None
+        self.job: winsec.Job | None = None
+        self.container: winsec.AppContainer | None = None
+        self._approval_key = b""
+        self._logs: list = []
+
+    # ------------------------------------------------------------ preparaciÃ³n
+    def prepare(self) -> None:
+        redirected = winsec.appdata_redirection(self.data.root)
+        if redirected:
+            # Fallo cerrado: con AppData virtualizada, las ACL y los registros
+            # no estarían donde se espera y otras sesiones no los verían.
+            raise SupervisorError(
+                "Automato se está ejecutando dentro de una aplicación empaquetada que "
+                f"redirige AppData a {redirected}. Ejecútelo desde una terminal normal "
+                "de Windows (PowerShell o Terminal), no desde la terminal de otra app.")
+        for d in self.data.all_dirs():
+            d.mkdir(parents=True, exist_ok=True)
+        winsec.restrict_to_owner(self.data.root)
+        permissions.write_default_policy(self.data.policy_file)
+        if not paths.RUNTIME_PYTHON.exists():
+            raise SupervisorError(
+                f"Falta el Python embebido en {paths.RUNTIME_DIR}. "
+                "Instálelo con: python -I tools\\setup_runtime.py")
+        self.container = winsec.ensure_appcontainer(self.ac_name)
+        sid = self.container.sid
+        # MÃ­nimo necesario para que el Worker arranque: el runtime embebido,
+        # listar la raÃ­z del cÃ³digo (sin leer su contenido) y leer common/ y
+        # ai_engine/. Nada mÃ¡s: ni core/, ni connectors/, ni datos.
+        winsec.grant_read(paths.RUNTIME_DIR, sid)
+        winsec.grant_read(paths.CODE_ROOT, sid, recursive=False)
+        winsec.grant_read(paths.CODE_ROOT / "common", sid)
+        winsec.grant_read(paths.CODE_ROOT / "ai_engine", sid)
+        for d in self.extra_sandbox_dirs:
+            winsec.grant_read(d, sid)
+
+    # ------------------------------------------------------------ arranque
+    def _spawn(self, script: Path, args: list[str], handles: list[int], *,
+               stdout, name: str) -> subprocess.Popen:
+        log = open(self.data.logs_dir / f"{name}-stderr.log", "ab")
+        self._logs.append(log)
+        si = subprocess.STARTUPINFO()
+        si.lpAttributeList = {"handle_list": handles}
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-B", str(script), *args],
+            stdin=subprocess.PIPE, stdout=stdout, stderr=log, close_fds=True,
+            startupinfo=si, env=winsec.sanitized_env(), creationflags=CREATE_NO_WINDOW,
+            cwd=str(paths.CODE_ROOT))
+        self.job.assign(proc._handle)  # noqa: SLF001 - handle de proceso de Popen
+        self.audit.write("process_started", component=name, pid=proc.pid)
+        return proc
+
+    def start(self, timeout: float = 30.0) -> None:
+        self.prepare()
+        self.audit = AuditLog.open(self.data.audit_dir / "supervisor.jsonl", "supervisor",
+                                   self.audit_key)
+        if self.audit.damaged:
+            self.audit.write("audit_chain_broken", reason=self.audit.damaged)
+        self.audit.write("supervisor_started", pid=os.getpid(), appcontainer=self.ac_name)
+        self._approval_key = secrets.token_bytes(32)
+        REGISTRY.register(self._approval_key)
+        self.job = winsec.Job()
+
+        b2c_r, b2c_w = os.pipe()  # bridge escribe, conector lee
+        c2b_r, c2b_w = os.pipe()  # conector escribe, bridge lee
+        h = {name: msvcrt.get_osfhandle(fd) for name, fd in
+             (("b2c_r", b2c_r), ("b2c_w", b2c_w), ("c2b_r", c2b_r), ("c2b_w", c2b_w))}
+        for handle in h.values():
+            winsec.make_inheritable(handle)
+        # Diagnóstico (no secreto): valores de los handles del conector que
+        # hereda el Bridge. Las pruebas comprueban que no aparecen en el Worker.
+        self.diagnostics = {"bridge_connector_handles": [h["c2b_r"], h["b2c_w"]]}
+        try:
+            common = ["--data-root", str(self.data.root), "--audit-key", self.audit_key]
+            self.connector = self._spawn(
+                self.connector_script,
+                [*common, "--bridge-read", str(h["b2c_r"]), "--bridge-write", str(h["c2b_w"])],
+                [h["b2c_r"], h["c2b_w"]], stdout=subprocess.DEVNULL, name="connector")
+            init = Channel(-1, self.connector.stdin.fileno(), max_in=0, max_out=4096)
+            init.send("init", {"approval_key": self._approval_key.hex()})
+            self.connector.stdin.close()
+
+            self.bridge = self._spawn(
+                paths.CODE_ROOT / "core" / "security_bridge.py",
+                [*common, "--conn-read", str(h["c2b_r"]), "--conn-write", str(h["b2c_w"]),
+                 "--worker-script", str(self.worker_script), "--ac-name", self.ac_name,
+                 "--breaker-max", str(self.breaker[0]),
+                 "--breaker-window", str(self.breaker[1])],
+                [h["c2b_r"], h["b2c_w"]], stdout=subprocess.PIPE, name="bridge")
+        finally:
+            for fd in (b2c_r, b2c_w, c2b_r, c2b_w):
+                os.close(fd)
+
+        self.control = Channel(os.dup(self.bridge.stdout.fileno()),
+                               os.dup(self.bridge.stdin.fileno()),
+                               max_in=256 * 1024, max_out=256 * 1024,
+                               allowed_in=CONTROL_OUT_TYPES)
+        self.bridge.stdout.close()
+        self.bridge.stdin.close()
+        threading.Thread(target=self._read_control, daemon=True).start()
+        self.wait_for("ready", timeout=timeout)
+        self.control.send("start", {})
+
+    def _read_control(self) -> None:
+        while True:
+            try:
+                msg_type, body = self.control.recv()
+            except (ChannelClosed, ProtocolError) as e:
+                code = getattr(e, "code", "closed")
+                if not self._stopping:
+                    self.audit.write("bridge_lost", code=code)
+                with self._cond:
+                    self.bridge_lost = True
+                    self._cond.notify_all()
+                return
+            with self._cond:
+                if msg_type == "pending_added":
+                    self.pending[body["proposal_id"]] = body
+                elif msg_type in ("executed", "pending_expired", "rejected"):
+                    self.pending.pop(body.get("proposal_id"), None)
+                self.history.append((msg_type, body))
+                self._cond.notify_all()
+
+    # ------------------------------------------------------------ API
+    def mark(self) -> int:
+        """PosiciÃ³n actual del historial de eventos (para esperar solo eventos nuevos)."""
+        with self._cond:
+            return len(self.history)
+
+    def wait_for(self, msg_type: str, timeout: float = 20.0, predicate=None,
+                 since: int = 0) -> dict:
+        """Espera el primer evento `msg_type` (que cumpla `predicate`) desde la
+        posiciÃ³n `since` del historial."""
+        deadline = time.monotonic() + timeout
+        idx = since
+        with self._cond:
+            while True:
+                while idx < len(self.history):
+                    t, body = self.history[idx]
+                    idx += 1
+                    if t == msg_type and (predicate is None or predicate(body)):
+                        return body
+                if self.bridge_lost:
+                    raise SupervisorError("el Bridge se ha detenido")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise SupervisorError(f"tiempo agotado esperando '{msg_type}'")
+                self._cond.wait(remaining)
+
+    def submit_task(self, text: str) -> None:
+        self.control.send("submit_task", {"text": text})
+
+    def approve(self, proposal_id: str) -> None:
+        """Firma la aprobaciÃ³n del usuario para el contenido que se le mostrÃ³.
+
+        El hash se recalcula aquÃ­ sobre el contenido recibido (el que muestra
+        la interfaz), sin fiarse del hash que envÃ­a el Bridge.
+        """
+        with self._lock:
+            p = self.pending.get(proposal_id)
+        if p is None:
+            raise SupervisorError("propuesta desconocida")
+        sha = permissions.content_hash({"operation": p["operation"], "args": p["args"]})
+        if sha != p["sha256"]:
+            self.audit.write("approval_hash_mismatch", proposal_id=proposal_id)
+            raise SupervisorError("el contenido no coincide con su hash")
+        token = approvals.sign(self._approval_key, proposal_id, sha, p["expires"])
+        self.audit.write("user_approved", proposal_id=proposal_id, sha256=sha,
+                         operation=p["operation"])
+        self.control.send("approve", {"proposal_id": proposal_id, "sha256": sha,
+                                      "expires": p["expires"], "token": token})
+
+    def reject(self, proposal_id: str) -> None:
+        self.audit.write("user_rejected", proposal_id=proposal_id)
+        self.control.send("reject", {"proposal_id": proposal_id})
+
+    def status(self) -> dict:
+        mark = self.mark()
+        self.control.send("status", {})
+        return self.wait_for("status", since=mark)
+
+    def reset_worker(self) -> None:
+        self.audit.write("user_reset_worker")
+        self.control.send("reset_worker", {})
+
+    def stop(self) -> None:
+        self._stopping = True
+        try:
+            if self.control and not self.control.closed:
+                self.control.send("shutdown", {})
+        except (ChannelClosed, ProtocolError):
+            pass
+        for proc in (self.bridge, self.connector):
+            if proc:
+                try:
+                    proc.wait(10)
+                except subprocess.TimeoutExpired:
+                    pass
+        if self.job:
+            self.job.close()  # KILL_ON_JOB_CLOSE: termina cualquier proceso restante
+        if self.control:
+            self.control.close()
+        for log in self._logs:
+            log.close()
+        if hasattr(self, "audit"):
+            self.audit.write("supervisor_stopped")
+        self._logs.clear()
+
+    # Utilidad para la interfaz / diagnÃ³stico
+    @staticmethod
+    def canonical_preview(p: dict) -> str:
+        return canonical_dumps({"operation": p["operation"], "args": p["args"]}).decode()

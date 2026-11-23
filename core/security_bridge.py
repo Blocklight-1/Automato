@@ -1,0 +1,584 @@
+"""Security Bridge: frontera de seguridad entre la IA y los conectores.
+
+Proceso independiente que lanza el Supervisor. Mantiene tres canales:
+  * control   (stdin/stdout) con el Supervisor, donde vive la interfaz humana.
+  * worker    (pipes anónimos) con el AI Worker, que lanza dentro de un
+              AppContainer sin red ni acceso a archivos del usuario.
+  * connector (pipes anónimos heredados del Supervisor) con el conector.
+
+SEGURIDAD — reglas que aplica este proceso:
+1. Todo lo que llega del Worker se trata como hostil: tramas acotadas, JSON
+   estricto, tipos de mensaje permitidos, esquemas cerrados.
+2. Cualquier violación del protocolo => se mata el Worker y se reinicia con
+   espera. Tras demasiados incidentes, el Worker queda desactivado hasta que el
+   usuario lo reactive (cortacircuitos).
+3. Una propuesta solo se acepta si responde a una tarea que el Bridge emitió al
+   Worker actual, la operación está en la lista y activa en la política del
+   usuario, y el contenido supera validate_proposal().
+4. Nada se ejecuta sin aprobación humana: el Bridge reenvía al conector solo
+   aprobaciones firmadas por el Supervisor para el hash exacto del contenido.
+   El Bridge no conoce la clave de aprobación; el conector la verifica.
+5. Lo que la IA envía nunca modifica permisos ni política: no existe ningún
+   mensaje para ello.
+6. El registro de auditoría guarda hashes y longitudes, nunca el contenido.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import argparse  # noqa: E402
+import json  # noqa: E402
+import msvcrt  # noqa: E402
+import os  # noqa: E402
+import queue  # noqa: E402
+import re  # noqa: E402
+import secrets  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+from collections import deque  # noqa: E402
+from datetime import date  # noqa: E402
+
+from common.ipc import Channel, ChannelClosed, ProtocolError  # noqa: E402
+from core import approvals, paths, permissions, winsec  # noqa: E402
+from core import validation as v  # noqa: E402
+from core.audit_log import KEY_NAME, AuditLog  # noqa: E402
+from core.redaction import redact  # noqa: E402
+
+# Límites de tamaño de trama por canal (bytes).
+MAX_FROM_WORKER = 64 * 1024
+MAX_TO_WORKER = 64 * 1024
+MAX_CONTROL = 256 * 1024
+MAX_CONNECTOR = 128 * 1024
+HELLO_TIMEOUT = 15.0
+
+WORKER_IN = frozenset({"hello", "proposal", "task_failed"})
+CONTROL_IN = frozenset({"start", "submit_task", "approve", "reject", "status",
+                        "reset_worker", "shutdown"})
+CONNECTOR_IN = frozenset({"hello", "exec_result"})
+
+CODE = re.compile(r"[a-z0-9_:]{1,64}")
+TASK_ID = re.compile(r"[0-9a-f]{32}")
+
+# Esquemas de los mensajes del Worker (cerrados: sin campos extra).
+WORKER_HELLO = v.Obj(required={"component": v.Str(max_len=32), "protocol": v.Int(1, 1)})
+WORKER_PROPOSAL = v.Obj(required={
+    "task_id": v.Str(min_len=32, max_len=32, pattern=TASK_ID),
+    "operation": v.Str(min_len=1, max_len=64),
+    "args": v.AnyObj(max_keys=10),
+}, optional={"summary": v.Str(max_len=300)})
+WORKER_TASK_FAILED = v.Obj(required={
+    "task_id": v.Str(min_len=32, max_len=32, pattern=TASK_ID),
+    "code": v.Str(max_len=64, pattern=CODE),
+})
+CONTROL_SUBMIT = v.Obj(required={"text": v.Str(min_len=1, max_len=20000, multiline=True)})
+CONTROL_APPROVE = v.Obj(required={
+    "proposal_id": v.Str(min_len=32, max_len=32, pattern=approvals.ID_PATTERN),
+    "sha256": v.Str(min_len=64, max_len=64, pattern=approvals.SHA_PATTERN),
+    "expires": v.Int(0, 2**40),
+    "token": v.Str(min_len=64, max_len=64, pattern=approvals.TOKEN_PATTERN),
+})
+CONTROL_REJECT = v.Obj(required={
+    "proposal_id": v.Str(min_len=32, max_len=32, pattern=approvals.ID_PATTERN)})
+CONNECTOR_HELLO = v.Obj(required={"component": v.Str(max_len=32),
+                                  "operations": v.Array(item=v.Str(max_len=64), max_items=20)})
+CONNECTOR_RESULT = v.Obj(required={
+    "proposal_id": v.Str(min_len=32, max_len=32, pattern=approvals.ID_PATTERN),
+    "ok": v.Bool(), "code": v.Str(max_len=64, pattern=CODE)})
+
+
+def _reader(channel: Channel, events: queue.Queue, source: str, gen: int = 0) -> None:
+    """Hilo lector: convierte cada mensaje (o error) en un evento."""
+    while True:
+        try:
+            msg_type, body = channel.recv()
+        except ChannelClosed:
+            events.put((source, gen, "__closed__", {}))
+            return
+        except ProtocolError as e:
+            events.put((source, gen, "__violation__", {"code": e.code}))
+            return
+        events.put((source, gen, msg_type, body))
+
+
+class WorkerHandle:
+    def __init__(self, gen: int, proc: winsec.SandboxedProcess, channel: Channel):
+        self.gen = gen
+        self.proc = proc
+        self.channel = channel
+        self.started = time.monotonic()
+        self.greeted = False
+
+    def kill(self) -> None:
+        # Orden importante: primero se termina el proceso (su extremo del pipe
+        # se cierra y el hilo lector recibe EOF); cerrar antes el descriptor
+        # mientras otro hilo lee de él bloquea en el CRT de Windows.
+        self.proc.close()
+        self.channel.close()
+
+
+class Bridge:
+    def __init__(self, args):
+        self.data = paths.DataPaths(Path(args.data_root))
+        self.audit = AuditLog.open(self.data.audit_dir / "bridge.jsonl", "bridge", args.audit_key)
+        if self.audit.damaged:
+            self.audit.write("audit_chain_broken", reason=self.audit.damaged)
+        self.policy = permissions.load_policy(self.data.policy_file)
+        self.container = winsec.AppContainer(args.ac_name, "")
+        self.worker_script = Path(args.worker_script)
+        self.breaker_max = args.breaker_max
+        self.breaker_window = args.breaker_window
+        self.events: queue.Queue = queue.Queue()
+
+        out_fd = os.dup(1)
+        os.dup2(2, 1)  # nada que se imprima por error puede corromper el canal
+        sys.stdout = sys.stderr
+        self.control = Channel(0, out_fd, max_in=MAX_CONTROL, max_out=MAX_CONTROL,
+                               allowed_in=CONTROL_IN)
+        conn_r = msvcrt.open_osfhandle(args.conn_read, os.O_RDONLY | os.O_BINARY)
+        conn_w = msvcrt.open_osfhandle(args.conn_write, os.O_WRONLY | os.O_BINARY)
+        # Los handles del conector se heredaron como heredables: se marcan como
+        # NO heredables para que ningún hijo (el Worker) pueda recibirlos.
+        os.set_handle_inheritable(args.conn_read, False)
+        os.set_handle_inheritable(args.conn_write, False)
+        self.connector = Channel(conn_r, conn_w, max_in=MAX_CONNECTOR, max_out=MAX_CONNECTOR,
+                                 allowed_in=CONNECTOR_IN)
+        self.connector_ops: set[str] = set()
+        self.connector_up = False
+
+        self.worker: WorkerHandle | None = None
+        self.worker_gen = 0
+        self.worker_state = "stopped"
+        self.restart_at: float | None = None
+        self.incidents: deque[float] = deque()
+        self.breaker_open = False
+        self.tasks: dict[str, dict] = {}
+        self.pending: dict[str, dict] = {}
+        self.counters_file = self.data.state_dir / "bridge_counters.json"
+        self.running = True
+
+    # ------------------------------------------------------------ utilidades
+    def notify(self, msg_type: str, **body) -> None:
+        try:
+            self.control.send(msg_type, body)
+        except (ChannelClosed, ProtocolError):
+            self.running = False
+
+    def _counts(self) -> dict:
+        today = date.today().isoformat()
+        try:
+            data = json.loads(self.counters_file.read_text(encoding="utf-8"))
+            if data.get("date") == today and isinstance(data.get("counts"), dict):
+                return data
+        except (OSError, ValueError):
+            pass
+        return {"date": today, "counts": {}}
+
+    def _count_today(self, op: str) -> int:
+        return int(self._counts()["counts"].get(op, 0))
+
+    def _increment(self, op: str) -> None:
+        data = self._counts()
+        data["counts"][op] = int(data["counts"].get(op, 0)) + 1
+        self.counters_file.write_text(json.dumps(data), encoding="utf-8")
+
+    # ------------------------------------------------------------ worker
+    def spawn_worker(self) -> None:
+        if self.breaker_open:
+            return
+        self.worker_gen += 1
+        gen = self.worker_gen
+        r_in, w_in = os.pipe()     # bridge -> worker
+        r_out, w_out = os.pipe()   # worker -> bridge
+        r_err, w_err = os.pipe()   # stderr del worker (diagnóstico, redactado)
+        child = [msvcrt.get_osfhandle(fd) for fd in (r_in, w_out, w_err)]
+        for h in child:
+            winsec.make_inheritable(h)
+        try:
+            proc = winsec.launch_in_appcontainer(
+                self.container, paths.RUNTIME_PYTHON, ["-I", "-B", str(self.worker_script)],
+                stdin=child[0], stdout=child[1], stderr=child[2],
+                env=winsec.sanitized_env(minimal=True), cwd=paths.RUNTIME_DIR)
+        except OSError as e:
+            for fd in (r_in, w_in, r_out, w_out, r_err, w_err):
+                os.close(fd)
+            self.audit.write("worker_spawn_failed", gen=gen, error=type(e).__name__,
+                             winerror=getattr(e, "errno", None))
+            self._incident("spawn_failed")
+            return
+        finally:
+            for h in child:
+                try:
+                    os.set_handle_inheritable(h, False)
+                except OSError:
+                    pass
+        os.close(r_in)
+        os.close(w_out)
+        os.close(w_err)
+        channel = Channel(r_out, w_in, max_in=MAX_FROM_WORKER, max_out=MAX_TO_WORKER,
+                          allowed_in=WORKER_IN)
+        self.worker = WorkerHandle(gen, proc, channel)
+        self.worker_state = "starting"
+        threading.Thread(target=_reader, args=(channel, self.events, "worker", gen),
+                         daemon=True).start()
+        threading.Thread(target=self._drain_stderr, args=(r_err, gen), daemon=True).start()
+        self.audit.write("worker_started", gen=gen, pid=proc.pid, appcontainer=self.container.name)
+        self.notify("worker_state", state="starting", pid=proc.pid, gen=gen)
+
+    def _drain_stderr(self, fd: int, gen: int) -> None:
+        limit = 256 * 1024
+        written = 0
+        path = self.data.logs_dir / "worker-stderr.log"
+        with open(path, "a", encoding="utf-8") as log:
+            while True:
+                try:
+                    chunk = os.read(fd, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                if written < limit:
+                    text = redact(chunk.decode("utf-8", errors="replace"))
+                    log.write(f"[gen {gen}] {text}")
+                    log.flush()
+                    written += len(chunk)
+        os.close(fd)
+
+    def stop_worker(self, reason: str) -> None:
+        w = self.worker
+        if not w:
+            return
+        self.worker = None
+        w.kill()
+        self.audit.write("worker_stopped", gen=w.gen, reason=reason)
+        # Las tareas del Worker detenido se cancelan: un Worker nuevo no puede
+        # responder a tareas antiguas. Las propuestas pendientes se mantienen
+        # PENDIENTES: siguen necesitando aprobación humana.
+        for task_id, t in list(self.tasks.items()):
+            if t["gen"] == w.gen:
+                del self.tasks[task_id]
+                self.notify("task_failed", task_id=task_id, code="worker_stopped")
+
+    def _incident(self, code: str) -> None:
+        now = time.monotonic()
+        self.incidents.append(now)
+        while self.incidents and now - self.incidents[0] > self.breaker_window:
+            self.incidents.popleft()
+        if len(self.incidents) >= self.breaker_max:
+            self.breaker_open = True
+            self.worker_state = "disabled"
+            self.restart_at = None
+            self.audit.write("worker_breaker_open", incidents=len(self.incidents), last=code)
+            self.notify("worker_state", state="disabled", code=code)
+        else:
+            delay = min(2 ** len(self.incidents), 30)
+            self.restart_at = now + delay
+            self.worker_state = "restarting"
+            self.notify("worker_state", state="restarting", code=code)
+
+    def worker_violation(self, code: str) -> None:
+        gen = self.worker.gen if self.worker else None
+        self.audit.write("protocol_violation", component="ai_worker", gen=gen, code=code)
+        self.stop_worker(f"violation:{code}")
+        self._incident(code)
+
+    def on_worker(self, gen: int, msg_type: str, body: dict) -> None:
+        w = self.worker
+        if not w or gen != w.gen:
+            return  # eventos de un Worker ya detenido
+        if msg_type == "__closed__":
+            code = w.proc.wait(2)
+            self.audit.write("worker_exited", gen=gen, exit_code=code)
+            self.stop_worker("exited")
+            self._incident("worker_exited")
+            return
+        if msg_type == "__violation__":
+            self.worker_violation(body["code"])
+            return
+        try:
+            if not w.greeted:
+                if msg_type != "hello":
+                    raise v.ValidationError("hello_expected")
+                v.check(WORKER_HELLO, body)
+                if body["component"] != "ai_worker":
+                    raise v.ValidationError("bad_component")
+                w.greeted = True
+                self.worker_state = "running"
+                w.channel.send("welcome", {})
+                self.audit.write("worker_ready", gen=gen)
+                self.notify("worker_state", state="running", pid=w.proc.pid, gen=gen)
+                return
+            if msg_type == "hello":
+                raise v.ValidationError("duplicate_hello")
+            if msg_type == "task_failed":
+                v.check(WORKER_TASK_FAILED, body)
+                if self.tasks.pop(body["task_id"], None) is not None:
+                    self.audit.write("task_failed", task_id=body["task_id"], code=body["code"])
+                    self.notify("task_failed", task_id=body["task_id"], code=body["code"])
+                return
+            if msg_type == "proposal":
+                self.on_proposal(w, body)
+                return
+        except v.ValidationError as e:
+            # Mensaje estructuralmente inválido: se trata como violación.
+            self.worker_violation(e.code)
+        except (ChannelClosed, ProtocolError):
+            self.worker_violation("send_failed")
+
+    def on_proposal(self, w: WorkerHandle, body: dict) -> None:
+        try:
+            v.check(WORKER_PROPOSAL, body)
+        except v.ValidationError as e:
+            # Sobre de propuesta mal formado o con campos inesperados.
+            self.audit.write("proposal_rejected", code=e.code, path=e.path)
+            self.worker_violation(e.code)
+            return
+        task_id = body["task_id"]
+        task = self.tasks.get(task_id)
+        size = len(json.dumps(body["args"], ensure_ascii=False))
+
+        def reject(code: str) -> None:
+            self.audit.write("proposal_rejected", task_id=task_id, code=code,
+                             operation=body["operation"][:64], args_size=size)
+            self.notify("proposal_rejected", task_id=task_id, code=code)
+            w.channel.send("verdict", {"task_id": task_id, "accepted": False, "code": code})
+
+        if task is None or task["gen"] != w.gen:
+            reject("unknown_task")
+            return
+        task["proposals"] += 1
+        if task["proposals"] > self.policy.limits["max_proposals_per_task"]:
+            reject("too_many_proposals")
+            return
+        if sum(1 for p in self.pending.values() if p["status"] == "pending") >= \
+                self.policy.limits["max_pending"]:
+            reject("too_many_pending")
+            return
+        try:
+            canonical, warnings = permissions.validate_proposal(
+                body["operation"], body["args"], self.policy)
+            summary = v.normalize_text(body.get("summary", ""))
+            v.check(v.Str(max_len=300), summary, "$.summary")
+            v.check_no_code(summary, "$.summary")
+            v.check_links(summary, [], "$.summary")
+        except v.ValidationError as e:
+            reject(e.code)
+            return
+        op = canonical["operation"]
+        if self._count_today(op) >= self.policy.max_per_day(op):
+            reject("daily_limit_reached")
+            return
+        if op not in self.connector_ops:
+            warnings = [*warnings, "connector_unavailable"]
+        proposal_id = secrets.token_hex(16)
+        sha = permissions.content_hash(canonical)
+        expires = int(time.time()) + self.policy.ttl
+        self.pending[proposal_id] = {"canonical": canonical, "sha256": sha, "expires": expires,
+                                     "status": "pending", "task_id": task_id}
+        self.audit.write("proposal_pending", proposal_id=proposal_id, task_id=task_id,
+                         operation=op, sha256=sha, args_size=size, warnings=warnings,
+                         policy_sha256=self.policy.sha256)
+        self.notify("pending_added", proposal_id=proposal_id, task_id=task_id, operation=op,
+                    args=canonical["args"], sha256=sha, expires=expires, warnings=warnings,
+                    summary=summary)
+        w.channel.send("verdict", {"task_id": task_id, "accepted": True, "code": "pending_approval"})
+
+    # ------------------------------------------------------------ control
+    def on_control(self, msg_type: str, body: dict) -> None:
+        if msg_type == "__closed__" or msg_type == "__violation__":
+            # El Supervisor ha desaparecido: se para todo.
+            self.audit.write("control_lost", code=body.get("code", "closed"))
+            self.running = False
+            return
+        try:
+            if msg_type == "start":
+                v.check(v.Obj(), body)
+                self.spawn_worker()
+            elif msg_type == "submit_task":
+                v.check(CONTROL_SUBMIT, body)
+                self.submit_task(body["text"])
+            elif msg_type == "approve":
+                v.check(CONTROL_APPROVE, body)
+                self.approve(body)
+            elif msg_type == "reject":
+                v.check(CONTROL_REJECT, body)
+                p = self.pending.get(body["proposal_id"])
+                if p and p["status"] == "pending":
+                    p["status"] = "rejected"
+                    self.audit.write("proposal_rejected_by_user", proposal_id=body["proposal_id"])
+                self.notify("rejected", proposal_id=body["proposal_id"])
+            elif msg_type == "status":
+                v.check(v.Obj(), body)
+                self.notify("status", **self.status())
+            elif msg_type == "reset_worker":
+                v.check(v.Obj(), body)
+                self.audit.write("worker_reset_by_user")
+                self.breaker_open = False
+                self.incidents.clear()
+                self.stop_worker("reset")
+                self.spawn_worker()
+            elif msg_type == "shutdown":
+                self.running = False
+        except v.ValidationError as e:
+            self.audit.write("control_rejected", type=msg_type, code=e.code)
+            self.notify("error", code=e.code)
+
+    def status(self) -> dict:
+        w = self.worker
+        return {
+            "worker": {"state": self.worker_state, "pid": w.proc.pid if w else None,
+                       "gen": self.worker_gen, "breaker_open": self.breaker_open},
+            "connector": {"up": self.connector_up, "operations": sorted(self.connector_ops)},
+            "pending": sorted(k for k, p in self.pending.items() if p["status"] == "pending"),
+            "policy_sha256": self.policy.sha256,
+        }
+
+    def submit_task(self, text: str) -> None:
+        text = v.normalize_text(text)
+        if len(text) > self.policy.limits["max_task_chars"]:
+            self.notify("task_refused", code="task_too_long")
+            return
+        w = self.worker
+        if not w or not w.greeted:
+            self.notify("task_refused", code="worker_unavailable")
+            return
+        task_id = secrets.token_hex(16)
+        self.tasks[task_id] = {"gen": w.gen, "proposals": 0, "issued": time.monotonic()}
+        try:
+            w.channel.send("task", {"task_id": task_id, "text": text})
+        except (ChannelClosed, ProtocolError):
+            self.tasks.pop(task_id, None)
+            self.notify("task_refused", code="worker_unavailable")
+            return
+        self.audit.write("task_submitted", task_id=task_id, chars=len(text), gen=w.gen)
+        self.notify("task_accepted", task_id=task_id)
+
+    def approve(self, body: dict) -> None:
+        pid = body["proposal_id"]
+        p = self.pending.get(pid)
+
+        def refuse(code: str) -> None:
+            self.audit.write("approval_refused", proposal_id=pid, code=code)
+            self.notify("approval_refused", proposal_id=pid, code=code)
+
+        if p is None:
+            return refuse("unknown_proposal")
+        if p["status"] != "pending":
+            return refuse(f"not_pending:{p['status']}")
+        if body["sha256"] != p["sha256"]:
+            return refuse("hash_mismatch")
+        if body["expires"] != p["expires"]:
+            return refuse("expiry_mismatch")
+        if p["expires"] < time.time():
+            p["status"] = "expired"
+            return refuse("expired")
+        if not self.connector_up or p["canonical"]["operation"] not in self.connector_ops:
+            return refuse("connector_unavailable")
+        p["status"] = "executing"
+        self.audit.write("approval_forwarded", proposal_id=pid, sha256=p["sha256"])
+        try:
+            self.connector.send("execute", {
+                "proposal_id": pid, "operation": p["canonical"]["operation"],
+                "args": p["canonical"]["args"], "sha256": p["sha256"],
+                "expires": p["expires"], "token": body["token"]})
+        except (ChannelClosed, ProtocolError):
+            p["status"] = "failed"
+            self.connector_up = False
+            refuse("connector_unavailable")
+
+    # ------------------------------------------------------------ conector
+    def on_connector(self, msg_type: str, body: dict) -> None:
+        if msg_type in ("__closed__", "__violation__"):
+            self.connector_up = False
+            self.audit.write("connector_lost", code=body.get("code", "closed"))
+            self.notify("connector_state", up=False)
+            for pid, p in self.pending.items():
+                if p["status"] == "executing":
+                    p["status"] = "failed"
+                    self.notify("executed", proposal_id=pid, ok=False, code="connector_lost")
+            return
+        try:
+            if msg_type == "hello":
+                v.check(CONNECTOR_HELLO, body)
+                self.connector_ops = {o for o in body["operations"] if o in permissions.OPERATIONS}
+                self.connector_up = True
+                self.audit.write("connector_ready", operations=sorted(self.connector_ops))
+                self.notify("connector_state", up=True, operations=sorted(self.connector_ops))
+            elif msg_type == "exec_result":
+                v.check(CONNECTOR_RESULT, body)
+                p = self.pending.get(body["proposal_id"])
+                if not p or p["status"] != "executing":
+                    self.audit.write("connector_unexpected_result", proposal_id=body["proposal_id"])
+                    return
+                p["status"] = "done" if body["ok"] else "failed"
+                if body["ok"]:
+                    self._increment(p["canonical"]["operation"])
+                self.audit.write("executed", proposal_id=body["proposal_id"], ok=body["ok"],
+                                 code=body["code"])
+                self.notify("executed", proposal_id=body["proposal_id"], ok=body["ok"],
+                            code=body["code"])
+        except v.ValidationError as e:
+            self.audit.write("connector_bad_message", code=e.code)
+
+    # ------------------------------------------------------------ bucle
+    def tick(self) -> None:
+        now = time.monotonic()
+        w = self.worker
+        if w and not w.greeted and now - w.started > HELLO_TIMEOUT:
+            self.worker_violation("hello_timeout")
+        if self.worker is None and self.restart_at and now >= self.restart_at \
+                and not self.breaker_open:
+            self.restart_at = None
+            self.spawn_worker()
+        for pid, p in self.pending.items():
+            if p["status"] == "pending" and p["expires"] < time.time():
+                p["status"] = "expired"
+                self.audit.write("proposal_expired", proposal_id=pid)
+                self.notify("pending_expired", proposal_id=pid)
+
+    def run(self) -> None:
+        self.audit.write("bridge_started", pid=os.getpid(), policy_sha256=self.policy.sha256,
+                         appcontainer=self.container.name)
+        threading.Thread(target=_reader, args=(self.control, self.events, "control"),
+                         daemon=True).start()
+        threading.Thread(target=_reader, args=(self.connector, self.events, "connector"),
+                         daemon=True).start()
+        self.notify("ready", policy_sha256=self.policy.sha256)
+        try:
+            while self.running:
+                try:
+                    source, gen, msg_type, body = self.events.get(timeout=0.5)
+                except queue.Empty:
+                    self.tick()
+                    continue
+                if source == "control":
+                    self.on_control(msg_type, body)
+                elif source == "worker":
+                    self.on_worker(gen, msg_type, body)
+                elif source == "connector":
+                    self.on_connector(msg_type, body)
+                self.tick()
+        finally:
+            self.stop_worker("bridge_shutdown")
+            self.audit.write("bridge_stopped")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data-root", required=True)
+    ap.add_argument("--conn-read", type=int, required=True)
+    ap.add_argument("--conn-write", type=int, required=True)
+    ap.add_argument("--worker-script", default=str(paths.CODE_ROOT / "ai_engine" / "worker.py"))
+    ap.add_argument("--ac-name", default=paths.PRODUCTION_APPCONTAINER)
+    ap.add_argument("--audit-key", default=KEY_NAME)
+    ap.add_argument("--breaker-max", type=int, default=3)
+    ap.add_argument("--breaker-window", type=float, default=600.0)
+    args = ap.parse_args()
+    Bridge(args).run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

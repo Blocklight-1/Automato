@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "operations": {
+    "gmail.create_draft": {"enabled": true, "max_per_day": 20}
+  },
+  "recipients": {
+    "allowed_domains": [],
+    "blocked_domains": []
+  },
+  "links": {
+    "allowed_domains": []
+  },
+  "approval_ttl_seconds": 300,
+  "limits": {
+    "max_pending": 20,
+    "max_proposals_per_task": 3,
+    "max_task_chars": 8000
+  }
+}

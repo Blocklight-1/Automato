@@ -1,0 +1,21 @@
+# Nunca deben entrar en el repositorio
+credentials.json
+token.json
+*.token
+*.key
+*.pem
+.env
+.env.*
+policy.json
+*.jsonl
+
+# Python
+__pycache__/
+*.pyc
+
+# Entornos y editores
+.venv/
+venv/
+.vscode/
+.idea/
+.claude/settings.local.json
