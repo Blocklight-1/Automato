@@ -32,7 +32,7 @@ CREATE_NO_WINDOW = 0x08000000
 CONTROL_OUT_TYPES = frozenset({
     "ready", "worker_state", "task_accepted", "task_refused", "task_failed",
     "pending_added", "proposal_rejected", "approval_refused", "executed", "rejected",
-    "pending_expired", "status", "connector_state", "error"})
+    "pending_expired", "status", "connector_state", "gateway_state", "error"})
 
 
 class SupervisorError(Exception):
@@ -50,6 +50,8 @@ class Supervisor:
         self.audit_key = audit_key
         self.worker_script = worker_script or paths.CODE_ROOT / "ai_engine" / "worker.py"
         self.connector_script = connector_script or paths.CODE_ROOT / "connectors" / "host.py"
+        self.gateway_script = paths.CODE_ROOT / "ai_gateway" / "gateway.py"
+        self.gateway: subprocess.Popen | None = None
         self.extra_sandbox_dirs = extra_sandbox_dirs
         self.breaker = (breaker_max, breaker_window)
         self.pending: dict[str, dict] = {}
@@ -125,15 +127,25 @@ class Supervisor:
 
         b2c_r, b2c_w = os.pipe()  # bridge escribe, conector lee
         c2b_r, c2b_w = os.pipe()  # conector escribe, bridge lee
-        h = {name: msvcrt.get_osfhandle(fd) for name, fd in
-             (("b2c_r", b2c_r), ("b2c_w", b2c_w), ("c2b_r", c2b_r), ("c2b_w", c2b_w))}
+        b2g_r, b2g_w = os.pipe()  # bridge escribe, gateway lee
+        g2b_r, g2b_w = os.pipe()  # gateway escribe, bridge lee
+        fds = {"b2c_r": b2c_r, "b2c_w": b2c_w, "c2b_r": c2b_r, "c2b_w": c2b_w,
+               "b2g_r": b2g_r, "b2g_w": b2g_w, "g2b_r": g2b_r, "g2b_w": g2b_w}
+        h = {name: msvcrt.get_osfhandle(fd) for name, fd in fds.items()}
         for handle in h.values():
             winsec.make_inheritable(handle)
-        # Diagnóstico (no secreto): valores de los handles del conector que
-        # hereda el Bridge. Las pruebas comprueban que no aparecen en el Worker.
-        self.diagnostics = {"bridge_connector_handles": [h["c2b_r"], h["b2c_w"]]}
+        # Diagnóstico (no secreto): valores de los handles del conector y del
+        # Gateway que hereda el Bridge. Las pruebas comprueban que no aparecen
+        # en el Worker.
+        self.diagnostics = {"bridge_connector_handles": [h["c2b_r"], h["b2c_w"]],
+                            "bridge_gateway_handles": [h["g2b_r"], h["b2g_w"]]}
         try:
             common = ["--data-root", str(self.data.root), "--audit-key", self.audit_key]
+            self.gateway = self._spawn(
+                self.gateway_script,
+                [*common, "--bridge-read", str(h["b2g_r"]), "--bridge-write", str(h["g2b_w"])],
+                [h["b2g_r"], h["g2b_w"]], stdout=subprocess.DEVNULL, name="gateway")
+            self.gateway.stdin.close()
             self.connector = self._spawn(
                 self.connector_script,
                 [*common, "--bridge-read", str(h["b2c_r"]), "--bridge-write", str(h["c2b_w"])],
@@ -145,12 +157,14 @@ class Supervisor:
             self.bridge = self._spawn(
                 paths.CODE_ROOT / "core" / "security_bridge.py",
                 [*common, "--conn-read", str(h["c2b_r"]), "--conn-write", str(h["b2c_w"]),
+                 "--gw-read", str(h["g2b_r"]), "--gw-write", str(h["b2g_w"]),
                  "--worker-script", str(self.worker_script), "--ac-name", self.ac_name,
                  "--breaker-max", str(self.breaker[0]),
                  "--breaker-window", str(self.breaker[1])],
-                [h["c2b_r"], h["b2c_w"]], stdout=subprocess.PIPE, name="bridge")
+                [h["c2b_r"], h["b2c_w"], h["g2b_r"], h["b2g_w"]],
+                stdout=subprocess.PIPE, name="bridge")
         finally:
-            for fd in (b2c_r, b2c_w, c2b_r, c2b_w):
+            for fd in fds.values():
                 os.close(fd)
 
         self.control = Channel(os.dup(self.bridge.stdout.fileno()),
@@ -209,6 +223,25 @@ class Supervisor:
                     raise SupervisorError(f"tiempo agotado esperando '{msg_type}'")
                 self._cond.wait(remaining)
 
+    def wait_any(self, types: tuple[str, ...], since: int = 0,
+                 timeout: float = 20.0) -> tuple[str, dict]:
+        """Espera el primero de varios tipos de evento desde `since`."""
+        deadline = time.monotonic() + timeout
+        idx = since
+        with self._cond:
+            while True:
+                while idx < len(self.history):
+                    t, body = self.history[idx]
+                    idx += 1
+                    if t in types:
+                        return t, body
+                if self.bridge_lost:
+                    raise SupervisorError("el Bridge se ha detenido")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise SupervisorError(f"tiempo agotado esperando {types}")
+                self._cond.wait(remaining)
+
     def submit_task(self, text: str) -> None:
         self.control.send("submit_task", {"text": text})
 
@@ -252,7 +285,7 @@ class Supervisor:
                 self.control.send("shutdown", {})
         except (ChannelClosed, ProtocolError):
             pass
-        for proc in (self.bridge, self.connector):
+        for proc in (self.bridge, self.connector, self.gateway):
             if proc:
                 try:
                     proc.wait(10)

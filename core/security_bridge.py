@@ -54,10 +54,16 @@ MAX_CONTROL = 256 * 1024
 MAX_CONNECTOR = 128 * 1024
 HELLO_TIMEOUT = 15.0
 
-WORKER_IN = frozenset({"hello", "proposal", "task_failed"})
+WORKER_IN = frozenset({"hello", "proposal", "task_failed", "llm_request"})
 CONTROL_IN = frozenset({"start", "submit_task", "approve", "reject", "status",
                         "reset_worker", "shutdown"})
 CONNECTOR_IN = frozenset({"hello", "exec_result"})
+GATEWAY_IN = frozenset({"hello", "completion"})
+
+# Peticiones al modelo: límites que aplica el Bridge al Worker.
+MAX_LLM_CALLS_PER_TASK = 3
+MAX_LLM_INPUT_CHARS = 14000
+MAX_GATEWAY = 128 * 1024
 
 CODE = re.compile(r"[a-z0-9_:]{1,64}")
 TASK_ID = re.compile(r"[0-9a-f]{32}")
@@ -82,11 +88,32 @@ CONTROL_APPROVE = v.Obj(required={
 })
 CONTROL_REJECT = v.Obj(required={
     "proposal_id": v.Str(min_len=32, max_len=32, pattern=approvals.ID_PATTERN)})
+LLM_MESSAGE = v.Obj(required={"role": v.Str(min_len=4, max_len=9),
+                              "content": v.Str(min_len=1, max_len=10000, multiline=True)})
+# Obsérvese lo que NO existe: ni proveedor, ni modelo, ni URL, ni parámetros.
+# El Worker solo puede enviar mensajes de texto; todo lo demás lo fija el usuario.
+WORKER_LLM_REQUEST = v.Obj(required={
+    "task_id": v.Str(min_len=32, max_len=32, pattern=TASK_ID),
+    "request_id": v.Str(min_len=32, max_len=32, pattern=TASK_ID),
+    "messages": v.Array(item=LLM_MESSAGE, max_items=10),
+})
+GATEWAY_HELLO = v.Obj(required={"component": v.Str(max_len=32), "provider": v.Str(max_len=32),
+                                "model": v.Str(max_len=200), "status": v.Str(max_len=64)})
+GATEWAY_COMPLETION = v.Obj(required={
+    "request_id": v.Str(max_len=32), "ok": v.Bool(),
+    "code": v.Str(max_len=64, pattern=CODE),
+    "text": v.Str(max_len=12000, multiline=True)})
 CONNECTOR_HELLO = v.Obj(required={"component": v.Str(max_len=32),
                                   "operations": v.Array(item=v.Str(max_len=64), max_items=20)})
 CONNECTOR_RESULT = v.Obj(required={
     "proposal_id": v.Str(min_len=32, max_len=32, pattern=approvals.ID_PATTERN),
     "ok": v.Bool(), "code": v.Str(max_len=64, pattern=CODE)})
+
+
+def _mentions(text: str, email: str) -> bool:
+    """True si `email` aparece como dirección completa en el texto del usuario."""
+    pattern = r"(?<![\w.+%-])" + re.escape(email) + r"(?![\w-]|\.[A-Za-z0-9])"
+    return re.search(pattern, text, re.IGNORECASE) is not None
 
 
 def _reader(channel: Channel, events: queue.Queue, source: str, gen: int = 0) -> None:
@@ -147,6 +174,15 @@ class Bridge:
                                  allowed_in=CONNECTOR_IN)
         self.connector_ops: set[str] = set()
         self.connector_up = False
+
+        gw_r = msvcrt.open_osfhandle(args.gw_read, os.O_RDONLY | os.O_BINARY)
+        gw_w = msvcrt.open_osfhandle(args.gw_write, os.O_WRONLY | os.O_BINARY)
+        os.set_handle_inheritable(args.gw_read, False)
+        os.set_handle_inheritable(args.gw_write, False)
+        self.gateway = Channel(gw_r, gw_w, max_in=MAX_GATEWAY, max_out=MAX_GATEWAY,
+                               allowed_in=GATEWAY_IN)
+        self.gateway_info = {"up": False, "provider": "", "model": "", "status": "starting"}
+        self.llm_pending: dict[str, dict] = {}
 
         self.worker: WorkerHandle | None = None
         self.worker_gen = 0
@@ -321,11 +357,96 @@ class Bridge:
             if msg_type == "proposal":
                 self.on_proposal(w, body)
                 return
+            if msg_type == "llm_request":
+                self.on_llm_request(w, body)
+                return
         except v.ValidationError as e:
             # Mensaje estructuralmente inválido: se trata como violación.
             self.worker_violation(e.code)
         except (ChannelClosed, ProtocolError):
             self.worker_violation("send_failed")
+
+    def on_llm_request(self, w: WorkerHandle, body: dict) -> None:
+        """El Worker pide texto al modelo. El Bridge decide si se permite y lo
+        reenvía al Gateway; el Worker nunca habla con el Gateway directamente."""
+        v.check(WORKER_LLM_REQUEST, body)  # estructura inválida => violación
+        task_id = body["task_id"]
+        chars = sum(len(m["content"]) for m in body["messages"])
+
+        def deny(code: str) -> None:
+            self.audit.write("llm_request_denied", task_id=task_id, code=code, chars_in=chars)
+            w.channel.send("llm_response", {"request_id": body["request_id"], "ok": False,
+                                            "code": code, "text": ""})
+
+        if any(m["role"] not in ("system", "user", "assistant") for m in body["messages"]):
+            raise v.ValidationError("bad_role")
+        task = self.tasks.get(task_id)
+        if task is None or task["gen"] != w.gen:
+            return deny("unknown_task")
+        if not body["messages"] or chars > MAX_LLM_INPUT_CHARS:
+            return deny("request_too_large" if chars else "empty_request")
+        if task["llm_busy"]:
+            return deny("request_in_progress")
+        if task["llm_calls"] >= MAX_LLM_CALLS_PER_TASK:
+            return deny("too_many_llm_calls")
+        if not self.gateway_info["up"] or self.gateway_info["status"] != "ready":
+            return deny(self.gateway_info["status"] if self.gateway_info["up"]
+                        else "gateway_unavailable")
+        gw_id = secrets.token_hex(16)
+        task["llm_calls"] += 1
+        task["llm_busy"] = True
+        self.llm_pending[gw_id] = {"gen": w.gen, "task_id": task_id,
+                                   "worker_request": body["request_id"],
+                                   "start": time.monotonic()}
+        self.audit.write("llm_request", task_id=task_id, chars_in=chars,
+                         provider=self.gateway_info["provider"], model=self.gateway_info["model"])
+        try:
+            self.gateway.send("complete", {"request_id": gw_id, "messages": body["messages"]})
+        except (ChannelClosed, ProtocolError):
+            self.llm_pending.pop(gw_id, None)
+            task["llm_busy"] = False
+            self.gateway_info["up"] = False
+            deny("gateway_unavailable")
+
+    def on_gateway(self, msg_type: str, body: dict) -> None:
+        if msg_type in ("__closed__", "__violation__"):
+            self.gateway_info["up"] = False
+            self.audit.write("gateway_lost", code=body.get("code", "closed"))
+            self.notify("gateway_state", **self.gateway_info)
+            for gw_id in list(self.llm_pending):
+                self._deliver_completion(gw_id, False, "gateway_unavailable", "")
+            return
+        try:
+            if msg_type == "hello":
+                v.check(GATEWAY_HELLO, body)
+                self.gateway_info = {"up": True, "provider": body["provider"],
+                                     "model": body["model"], "status": body["status"]}
+                self.audit.write("gateway_ready", provider=body["provider"], model=body["model"],
+                                 status=body["status"])
+                self.notify("gateway_state", **self.gateway_info)
+            elif msg_type == "completion":
+                v.check(GATEWAY_COMPLETION, body)
+                self._deliver_completion(body["request_id"], body["ok"], body["code"], body["text"])
+        except v.ValidationError as e:
+            self.audit.write("gateway_bad_message", code=e.code)
+
+    def _deliver_completion(self, gw_id: str, ok: bool, code: str, text: str) -> None:
+        req = self.llm_pending.pop(gw_id, None)
+        if req is None:
+            self.audit.write("gateway_unexpected_completion")
+            return
+        task = self.tasks.get(req["task_id"])
+        if task:
+            task["llm_busy"] = False
+        self.audit.write("llm_response", task_id=req["task_id"], ok=ok, code=code,
+                         chars_out=len(text), ms=int((time.monotonic() - req["start"]) * 1000))
+        w = self.worker
+        if w and w.gen == req["gen"]:
+            try:
+                w.channel.send("llm_response", {"request_id": req["worker_request"], "ok": ok,
+                                                "code": code, "text": text})
+            except (ChannelClosed, ProtocolError):
+                pass
 
     def on_proposal(self, w: WorkerHandle, body: dict) -> None:
         try:
@@ -367,6 +488,11 @@ class Bridge:
             reject(e.code)
             return
         op = canonical["operation"]
+        # SEGURIDAD: el destinatario debe haberlo escrito el USUARIO en la tarea.
+        # Ni la IA ni un texto inyectado pueden inventarlo o desviarlo.
+        if op == "gmail.create_draft" and not _mentions(task["text"], canonical["args"]["to"]):
+            reject("recipient_not_in_task")
+            return
         if self._count_today(op) >= self.policy.max_per_day(op):
             reject("daily_limit_reached")
             return
@@ -433,6 +559,7 @@ class Bridge:
             "connector": {"up": self.connector_up, "operations": sorted(self.connector_ops)},
             "pending": sorted(k for k, p in self.pending.items() if p["status"] == "pending"),
             "policy_sha256": self.policy.sha256,
+            "gateway": dict(self.gateway_info),
         }
 
     def submit_task(self, text: str) -> None:
@@ -445,7 +572,8 @@ class Bridge:
             self.notify("task_refused", code="worker_unavailable")
             return
         task_id = secrets.token_hex(16)
-        self.tasks[task_id] = {"gen": w.gen, "proposals": 0, "issued": time.monotonic()}
+        self.tasks[task_id] = {"gen": w.gen, "proposals": 0, "issued": time.monotonic(),
+                               "text": text, "llm_calls": 0, "llm_busy": False}
         try:
             w.channel.send("task", {"task_id": task_id, "text": text})
         except (ChannelClosed, ProtocolError):
@@ -545,6 +673,8 @@ class Bridge:
                          daemon=True).start()
         threading.Thread(target=_reader, args=(self.connector, self.events, "connector"),
                          daemon=True).start()
+        threading.Thread(target=_reader, args=(self.gateway, self.events, "gateway"),
+                         daemon=True).start()
         self.notify("ready", policy_sha256=self.policy.sha256)
         try:
             while self.running:
@@ -559,6 +689,8 @@ class Bridge:
                     self.on_worker(gen, msg_type, body)
                 elif source == "connector":
                     self.on_connector(msg_type, body)
+                elif source == "gateway":
+                    self.on_gateway(msg_type, body)
                 self.tick()
         finally:
             self.stop_worker("bridge_shutdown")
@@ -570,6 +702,8 @@ def main() -> int:
     ap.add_argument("--data-root", required=True)
     ap.add_argument("--conn-read", type=int, required=True)
     ap.add_argument("--conn-write", type=int, required=True)
+    ap.add_argument("--gw-read", type=int, required=True)
+    ap.add_argument("--gw-write", type=int, required=True)
     ap.add_argument("--worker-script", default=str(paths.CODE_ROOT / "ai_engine" / "worker.py"))
     ap.add_argument("--ac-name", default=paths.PRODUCTION_APPCONTAINER)
     ap.add_argument("--audit-key", default=KEY_NAME)

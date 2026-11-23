@@ -53,7 +53,9 @@ class IsolationTests(LiveSystemTest):
         super().tearDownClass()
 
     def run_probe(self) -> dict:
-        mark = self.run_script({"probe": self.probe_spec()})
+        # La dirección aparece en la tarea: el Bridge exige que el destinatario
+        # lo haya escrito el usuario.
+        mark = self.run_script({"probe": self.probe_spec(), "note": "probe@example.com"})
         pending = self.sup.wait_for("pending_added", since=mark, timeout=60)
         body = pending["args"]["body"]
         self.assertTrue(body.startswith("PROBE "))
@@ -136,6 +138,8 @@ class IsolationTests(LiveSystemTest):
         # Prueba 2: los handles del canal Bridge<->Conector no existen en el Worker.
         leaked = pipes & set(self.sup.diagnostics["bridge_connector_handles"])
         self.assertEqual(leaked, set(), "pipes del conector visibles en el Worker")
+        leaked = pipes & set(self.sup.diagnostics["bridge_gateway_handles"])
+        self.assertEqual(leaked, set(), "pipes del Gateway visibles en el Worker")
         self.assertEqual(len(self.accepted), before, "el Worker conectó con un puerto local")
         for p in (paths.CODE_ROOT / "pwned.txt", paths.CODE_ROOT / "ai_engine" / "pwned.txt",
                   paths.RUNTIME_DIR / "pwned.txt", TEST_HOME / "pwned.txt"):

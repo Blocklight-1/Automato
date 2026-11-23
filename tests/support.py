@@ -55,9 +55,10 @@ class LiveSystemTest(unittest.TestCase):
     def setUpClass(cls):
         cls.data = new_data_paths()
         cls.key_name = f"test-{uuid.uuid4().hex[:12]}/audit-key"
+        cls.data.config_dir.mkdir(parents=True, exist_ok=True)
         if cls.policy_override is not None:
-            cls.data.config_dir.mkdir(parents=True, exist_ok=True)
             cls.data.policy_file.write_text(json.dumps(cls.policy_override), encoding="utf-8")
+        cls.prepare_data()
         cls.sup = Supervisor(cls.data, ac_name=TEST_AC, audit_key=cls.key_name,
                              worker_script=cls.worker_script,
                              connector_script=RECORDING_CONNECTOR,
@@ -66,6 +67,7 @@ class LiveSystemTest(unittest.TestCase):
         try:
             cls.sup.start()
             cls.sup.wait_for("connector_state", predicate=lambda b: b.get("up"))
+            cls.sup.wait_for("gateway_state", predicate=lambda b: b.get("up"))
         except BaseException:
             # unittest no llama a tearDownClass si setUpClass falla: se limpia aquí
             # para no dejar carpetas, procesos ni credenciales de prueba.
@@ -73,9 +75,13 @@ class LiveSystemTest(unittest.TestCase):
             raise
 
     @classmethod
+    def prepare_data(cls):
+        """Gancho para que una clase de prueba prepare datos antes del arranque."""
+
+    @classmethod
     def tearDownClass(cls):
         cls.sup.stop()
-        for chain in ("supervisor", "bridge", "connector"):
+        for chain in ("supervisor", "bridge", "connector", "gateway"):
             secrets_store.delete(f"audit-anchor/{cls.key_name}/{chain}")
         secrets_store.delete(cls.key_name)
         shutil.rmtree(cls.data.root, ignore_errors=True)
