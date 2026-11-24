@@ -23,8 +23,10 @@ def proposal(**over) -> dict:
     return p
 
 
+@unittest.skipUnless(HAVE_QT, "PySide6 no instalado en gui-libs")
 class ExplainTests(unittest.TestCase):
     def test_codes(self):
+        qt_loader.load()
         from gui.task_page import explain
         self.assertIn("dirección", explain("no_recipient"))
         self.assertIn("Respuestas", explain("provider:timeout"))
@@ -50,6 +52,13 @@ class TaskPageTests(unittest.TestCase):
         self.page.submit.connect(self.sent.append)
         self.page.approve.connect(self.approved.append)
         self.page.reject.connect(self.rejected.append)
+
+    def tearDown(self):
+        # Sin padre y con su reloj en marcha: si no se cierra aquí, Qt la
+        # destruye al salir de Python en mal orden y el proceso cae.
+        self.page.tick.stop()
+        self.page.deleteLater()
+        self.app.processEvents()
 
     def test_compose_requires_provider_and_text(self):
         self.assertFalse(self.page.send_btn.isEnabled())
