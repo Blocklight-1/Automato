@@ -5,6 +5,24 @@ Lo pidió el usuario el 2026-11-23. **No se implementa todavía**, pero las Fase
 ## Qué se quiere
 Un Excel con una fila por correo: qué se quiere pedir, dirección, nombre de contacto, hora de envío y otros detalles. Automato redacta cada correo con IA y **lo envía automáticamente** a la hora indicada a través de la API de Gmail.
 
+**Aclaraciones del usuario (2026-11-24):**
+- La API de Google es **únicamente** para gestionar el correo.
+- El Excel sirve **únicamente para subir tablas de datos** que se usan después junto con el resto del sistema. **No es obligatorio**: también se pueden escribir correos a mano, con las direcciones tecleadas en la app.
+- Nada en la app debe ser obligatorio, y debe poder enviarse correo **sin la API de Google**, aunque sea de forma más manual. **Decidido:** Automato abre el correo ya preparado en el programa de correo del usuario o en el correo web del navegador, y el usuario pulsa Enviar.
+  - **A verificar al implementarlo:**
+    - Límites de longitud de los enlaces `mailto:` y de las URL de redacción del correo web.
+    - Que esas URL estén documentadas por cada proveedor.
+    - Que el texto del correo queda en el historial del navegador, cosa que hay que avisar.
+- **Las tablas subidas se guardan en la app** para reutilizarlas (agenda o base de datos) y **el usuario puede borrarlas**. Contienen datos personales de contactos: se guardan con la ACL restrictiva y el borrado debe ser real (RGPD).
+- **El correo escrito a mano pasa por las mismas comprobaciones y la misma aprobación** que uno redactado por la IA.
+
+**Cómo llega el archivo:** el usuario crea la hoja donde quiera (Excel, Google Sheets...), la **descarga como `.xlsx` o `.csv`** y la **sube a mano** en Automato con el selector de archivos. Automato **no** se conecta a Google Sheets ni a ninguna nube para leerla; solo usa la API de Google para enviar los correos. Es lo más seguro: no hace falta ningún permiso extra de Google y el usuario decide exactamente qué archivo entra.
+
+- **Quién lee el archivo:** el Supervisor (o el Bridge), nunca el Worker de la IA, que no tiene acceso a archivos. A la IA solo le llega el texto de cada fila ya validado.
+- **CSV:** se lee con la biblioteca estándar (`csv`). Hay que tolerar lo que exporta Excel en español: separador `;`, codificación UTF-8 con BOM o Windows-1252, y fechas en formato local.
+- **XLSX:** es un ZIP con XML. Se pueden leer solo los valores con la biblioteca estándar, ignorando fórmulas, macros y enlaces externos, o justificar `openpyxl` (licencia MIT). Límites de tamaño y de número de filas antes de abrirlo.
+- **Validación por fila antes de la IA:** dirección de correo válida, hora en el futuro y columnas obligatorias. Las filas erróneas se muestran y no se procesan.
+
 ## Choque con las reglas actuales (hay que decidirlo conscientemente)
 Hoy Automato **nunca envía**: solo crea borradores, y cada uno necesita una aprobación expresa. El envío automático cambia ese principio. La propuesta para no perder seguridad es esta:
 
