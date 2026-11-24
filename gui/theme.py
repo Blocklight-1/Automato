@@ -13,14 +13,14 @@ TOKENS = {
         "ink": "#1B2633", "ink2": "#566475", "muted": "#8E99A6",
         "accent": "#2847C9", "accent_hover": "#1F39A6", "on_accent": "#FFFFFF",
         "ok": "#1E8455", "warn": "#A86E12", "fail": "#B9372A", "idle": "#9AA5B1",
-        "fail_bg": "#F8E3E0",
+        "fail_bg": "#F8E3E0", "warn_bg": "#FAF0DD",
     },
     "dark": {
         "bg": "#141A21", "rail": "#10151B", "surface": "#1C242D", "line": "#33404D",
         "ink": "#E4E9EF", "ink2": "#9BA9B8", "muted": "#64717F",
         "accent": "#7C94FF", "accent_hover": "#9AAEFF", "on_accent": "#0E1420",
         "ok": "#4CC28B", "warn": "#E2A84B", "fail": "#F07A6E", "idle": "#5D6A78",
-        "fail_bg": "#3A2224",
+        "fail_bg": "#3A2224", "warn_bg": "#352C1C",
     },
 }
 
@@ -59,6 +59,9 @@ QLineEdit, QSpinBox {{ background: {surface}; color: {ink}; border: 1px solid {l
     padding: 5px 7px; border-radius: 3px; selection-background-color: {accent};
     selection-color: {on_accent}; }}
 QLineEdit:focus, QSpinBox:focus {{ border: 1px solid {accent}; }}
+QPlainTextEdit {{ background: {surface}; color: {ink}; border: 1px solid {line};
+    padding: 6px; selection-background-color: {accent}; selection-color: {on_accent}; }}
+QPlainTextEdit:focus {{ border: 1px solid {accent}; }}
 QCheckBox, QRadioButton {{ color: {ink}; spacing: 8px; }}
 QDialog {{ background: {bg}; }}
 QFrame[role="divider"] {{ background: {line}; max-width: 1px; min-width: 1px; }}
@@ -96,6 +99,18 @@ QListWidget::item {{ padding: 8px 10px; color: {ink2}; border-left: 3px solid tr
 QListWidget::item:selected {{ background: {surface}; color: {ink}; border-left: 3px solid {accent}; }}
 QListWidget::item:hover {{ color: {ink}; }}
 """
+
+
+# Pantalla "Pedir a la IA": la hoja del borrador.
+TASK_QSS = """
+QFrame#sheet {{ background: {surface}; border: 1px solid {line};
+    border-left: 3px solid {accent}; }}
+QFrame#rule {{ background: {line}; border: none; }}
+QPlainTextEdit#sheetbody {{ background: {surface}; color: {ink}; border: none; padding: 0; }}
+QLabel[role="subject"] {{ font-family: "{display}"; font-size: 13pt; font-weight: 600; }}
+QLabel[role="warnbox"] {{ background: {warn_bg}; color: {ink}; padding: 9px 12px;
+    border-left: 3px solid {warn}; }}
+""".replace("{display}", DISPLAY_FONT)
 
 
 def scheme_of(app) -> str:

@@ -56,6 +56,8 @@ def _make_controller():
         started = Signal(dict)
         status = Signal(dict)
         failed = Signal(str)
+        task_done = Signal(str, dict)       # tipo de evento, cuerpo
+        approval_done = Signal(str, dict)
 
         def __init__(self, starter=None):
             super().__init__()
@@ -117,6 +119,47 @@ def _make_controller():
                 self.started.emit(self._snapshot())
             self._run(go, wait=True)
 
+        # ---------------------------------------------------- tareas
+        def submit_task(self, text: str, wait: int) -> None:
+            def go():
+                from core.supervisor import SupervisorError
+                if self.sup is None:
+                    self.task_done.emit("task_refused", {"code": "worker_unavailable"})
+                    return
+                try:
+                    mark = self.sup.mark()
+                    self.sup.submit_task(text)
+                    kind, body = self.sup.wait_any(
+                        ("pending_added", "task_failed", "proposal_rejected", "task_refused"),
+                        since=mark, timeout=wait)
+                except SupervisorError:
+                    kind, body = "timeout", {"code": "timeout"}
+                except Exception as e:  # noqa: BLE001 - se muestra en la pantalla de tarea
+                    kind, body = "error", {"code": e.__class__.__name__}
+                self.task_done.emit(kind, dict(body))
+            self._run(go, wait=True)
+
+        def approve(self, proposal_id: str) -> None:
+            def go():
+                from core.supervisor import SupervisorError
+                try:
+                    mark = self.sup.mark()
+                    self.sup.approve(proposal_id)
+                    kind, body = self.sup.wait_any(("executed", "approval_refused"),
+                                                   since=mark, timeout=60)
+                except SupervisorError as e:
+                    kind, body = "error", {"code": str(e) or "error"}
+                except Exception as e:  # noqa: BLE001
+                    kind, body = "error", {"code": e.__class__.__name__}
+                self.approval_done.emit(kind, dict(body))
+            self._run(go, wait=True)
+
+        def reject(self, proposal_id: str) -> None:
+            def go():
+                if self.sup is not None:
+                    self.sup.reject(proposal_id)
+            self._run(go, wait=True)
+
         def pending_count(self) -> int:
             return len(self.sup.pending) if self.sup is not None else 0
 
@@ -130,6 +173,19 @@ def _make_controller():
                 self.sup = None
 
     return SystemController
+
+
+def task_info(service) -> tuple[str | None, int]:
+    """Proveedor activo listo para redactar y espera máxima de una tarea."""
+    from ai_gateway import providers_config as pc
+    try:
+        snap = service.snapshot()
+    except Exception:  # noqa: BLE001 - configuración ilegible: sin IA
+        return None, 0
+    for v in snap["providers"]:
+        if v.active and v.model and v.key_saved:
+            return f"{v.name}, {v.model}", pc.task_wait_seconds(v.effective)
+    return None, 0
 
 
 def build(argv: list[str], starter=None, provider_service=None):
@@ -148,7 +204,7 @@ def build(argv: list[str], starter=None, provider_service=None):
     if provider_service is None:
         from gui.providers_service import ProviderService
         provider_service = ProviderService()
-    win = MainWindow(tokens, provider_service)
+    win = MainWindow(tokens, provider_service, task_info=lambda: task_info(provider_service))
     ctl = _make_controller()(starter)
     ctl.started.connect(win.show_status)
     ctl.status.connect(win.show_status)
@@ -170,6 +226,13 @@ def build(argv: list[str], starter=None, provider_service=None):
         ctl.restart()
     if win.providers_page is not None:
         win.providers_page.changed.connect(on_config_changed)
+    if win.task_page is not None:
+        tp = win.task_page
+        tp.submit.connect(lambda text: ctl.submit_task(text, task_info(provider_service)[1]))
+        tp.approve.connect(ctl.approve)
+        tp.reject.connect(ctl.reject)
+        ctl.task_done.connect(tp.on_task_done)
+        ctl.approval_done.connect(tp.on_approval_done)
     watchdog = QTimer(win)
     watchdog.setInterval(2000)
     watchdog.timeout.connect(lambda: ctl.lost() and (watchdog.stop(), win.show_lost()))

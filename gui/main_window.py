@@ -83,9 +83,10 @@ PAGES = (
 class MainWindow(QMainWindow):
     refresh_requested = Signal()
 
-    def __init__(self, tokens: dict, provider_service=None):
+    def __init__(self, tokens: dict, provider_service=None, task_info=None):
         super().__init__()
         self.providers_page = None
+        self.task_page = None
         self.setWindowTitle("Automato")
         self.resize(1040, 660)
         self.setMinimumSize(860, 560)
@@ -102,6 +103,9 @@ class MainWindow(QMainWindow):
         for key, _menu, title, empty, _on in PAGES:
             if key == "home":
                 page = self._build_home(title)
+            elif key == "task" and task_info is not None:
+                from gui.task_page import TaskPage
+                page = self.task_page = TaskPage(task_info, tokens)
             elif key == "providers" and provider_service is not None:
                 from gui.providers_page import ProvidersPage
                 page = self.providers_page = ProvidersPage(provider_service, tokens)
@@ -110,6 +114,7 @@ class MainWindow(QMainWindow):
             self.pages[key] = page
             self.stack.addWidget(page)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.nav.currentRowChanged.connect(self._on_page)
         self.nav.setCurrentRow(0)
         self.apply_tokens(tokens)
         self.show_starting()
@@ -192,12 +197,19 @@ class MainWindow(QMainWindow):
         v.addStretch(1)
         return page
 
+    def _on_page(self, row: int) -> None:
+        # Al entrar en "Pedir a la IA", refrescar qué proveedor redacta.
+        if self.task_page is not None and self.stack.widget(row) is self.task_page                 and self.task_page.stack.currentIndex() == 0:
+            self.task_page.refresh_info()
+
     # ------------------------------------------------------------ estado
     def apply_tokens(self, tokens: dict) -> None:
         self.chain.set_tokens(tokens)
         self.nav.setStyleSheet(theme.NAV_QSS.format(**tokens))
         if self.providers_page is not None:
             self.providers_page.apply_tokens(tokens)
+        if self.task_page is not None:
+            self.task_page.apply_tokens(tokens)
 
     def show_starting(self) -> None:
         self.lead.setText("Poniendo en marcha las piezas de Automato…")
