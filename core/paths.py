@@ -31,6 +31,11 @@ APP_HOME = local_appdata() / "Automato"
 RUNTIME_DIR = APP_HOME / "runtime" / PYTHON_EMBED_NAME
 RUNTIME_PYTHON = RUNTIME_DIR / "python.exe"
 
+# Interfaz gráfica (Fase 3): PySide6-Essentials, solo para el Supervisor.
+# Nunca se añade al Python embebido del AI Worker. Ver tools/setup_gui.py.
+PYSIDE6_VERSION = "6.12.0"
+GUI_LIBS_DIR = APP_HOME / "gui-libs" / f"pyside6-{PYSIDE6_VERSION}"
+
 # Nombre del perfil AppContainer de producción. Las pruebas usan otro nombre
 # para que los permisos concedidos a los fixtures de prueba no alcancen
 # nunca al contenedor de producción.

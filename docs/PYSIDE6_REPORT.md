@@ -1,6 +1,6 @@
 # Informe: PySide6-Essentials para la interfaz de la Fase 3
 
-Fecha: 2026-11-23. Es una decisión pendiente del usuario y **no se ha instalado nada**.
+Fecha: 2026-11-23. **Aprobado e instalado el 2026-11-24** (ver §7).
 
 ## 1. Datos verificados
 
@@ -70,3 +70,34 @@ Para uso propio no hay ninguna obligación práctica. **Si algún día se vende 
 **Aprobar PySide6-Essentials 6.12.0**, con la instalación aislada y los hashes fijados descritos en el apartado 3.
 
 Primer paso de la Fase 3: crear `tools/setup_gui.py`, instalarla con tu aprobación y medir el espacio real en disco. Después, una ventana mínima de estado que sustituya a `--selfcheck`.
+
+## 7. Instalación real (2026-11-24)
+
+Decisiones del usuario: instalador propio con la biblioteca estándar (sin pip). Al principio las firmas solo se registraban; al comprobar que las 254 venían firmadas, el usuario decidió **exigirlas** (2026-11-24): cada `.dll`, `.pyd` y `.exe` debe tener firma válida de *The QT Company Oy* o *Microsoft Corporation* (campo `O=` exacto), o no se instala nada. Es una segunda barrera además del SHA-256: protege también de un paquete falso subido al propio PyPI.
+
+**`tools/setup_gui.py`:**
+- Descarga solo de `https://files.pythonhosted.org/packages/` (también comprueba la URL final tras redirecciones), con tamaño exacto y SHA-256 fijados para los dos paquetes.
+- Extrae los `.whl` validando antes todo el índice: rutas absolutas, `..`, `:`, nombres reservados de Windows, enlaces simbólicos, nombres repetidos (sin distinguir mayúsculas), carpetas de primer nivel no esperadas, número de archivos y tamaño descomprimido. No escribe nada si algo falla.
+- Exige la firma Authenticode válida de Qt o Microsoft en cada ejecutable.
+- Comprueba en otro proceso (`python -I -B`, sin variables `QT_*`/`PYTHON*`) que QtCore, QtGui y QtWidgets se importan **desde la carpeta instalada**.
+- Mueve el resultado a `%LOCALAPPDATA%\Automato\gui-libs\pyside6-6.12.0`, restablece la ACL y escribe `automato_manifest.json` (hashes, tamaño, firmas, prueba de importación).
+- Se niega a funcionar si AppData está redirigida (terminal de la app de Claude).
+
+**Datos verificados ahora:**
+
+| Dato | Valor |
+|---|---|
+| Versión en PyPI el 2026-11-24 | 6.12.0 (sin cambios) |
+| SHA-256 de `shiboken6-6.12.0-cp310-abi3-win_amd64.whl` | `a1906cb8116869178c64b6bab52623bbc8b4ceed7b30bfc3c9aa0f6e67f6438e` (1 265 476 bytes) |
+| Espacio en disco | **211,8 MB** (222 099 823 bytes) en 2 558 archivos |
+| Firmas Authenticode | **254/254 válidas**: 248 de *The Qt Company Oy* y 6 de *Microsoft Corporation* |
+| Prueba de importación | PySide6 6.12.0, Qt 6.12.0 |
+| ACL de `gui-libs` | solo SYSTEM y el usuario (heredada) |
+
+**Pruebas:** 23 nuevas en `tests/test_setup_gui.py` (descarga, hashes, redirecciones, extracción segura, firmas). Total: 144/144 en la sesión de Claude. La instalación se ejecutó en la terminal real del usuario; la exigencia de firma se ensayó después con los mismos paquetes reales (254/254 aceptadas), fuera de AppData.
+
+**Limitaciones y pendientes:**
+- El paquete trae mucho que no usaremos (QML/QtQuick, cabeceras, herramientas `.exe`, traducciones). Se puede recortar más adelante; la LGPL lo permite.
+- La instalación real se hizo antes de añadir `-B` a la prueba de importación, así que contiene algunos `__pycache__` de PySide6. Es inocuo.
+- Las firmas se comprueban solo al instalar, no en cada arranque (tardaría unos 20 s). Valorarlo en la Fase 5.
+- Al lanzar la interfaz habrá que fijar la ruta de plugins de Qt y limpiar las variables `QT_*` (siguiente paso).

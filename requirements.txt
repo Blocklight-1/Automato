@@ -1,2 +1,8 @@
 # Fase 1: ninguna dependencia externa (solo la biblioteca estándar de Python).
 # Cada dependencia que se añada en fases posteriores se justificará aquí.
+#
+# Fase 3 (solo interfaz, solo el Supervisor; NO va en el Python del AI Worker):
+#   PySide6-Essentials==6.12.0 y shiboken6==6.12.0 (LGPLv3). Justificación en
+#   docs/PYSIDE6_REPORT.md. No se instalan con pip: tools/setup_gui.py descarga
+#   los .whl de PyPI con tamaño y SHA-256 fijados y los extrae en
+#   %LOCALAPPDATA%\Automato\gui-libs\pyside6-6.12.0.

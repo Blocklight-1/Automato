@@ -12,7 +12,7 @@ Un Excel con una fila por correo: qué se quiere pedir, dirección, nombre de co
   - **A verificar al implementarlo:**
     - Límites de longitud de los enlaces `mailto:` y de las URL de redacción del correo web.
     - Que esas URL estén documentadas por cada proveedor.
-    - Que el texto del correo queda en el historial del navegador, cosa que hay que avisar.
+    - El texto del correo queda en el historial del navegador. **Decidido:** se acepta, sin opción para evitarlo (por sencillez); basta con mencionarlo en la ayuda.
 - **Las tablas subidas se guardan en la app** para reutilizarlas (agenda o base de datos) y **el usuario puede borrarlas**. Contienen datos personales de contactos: se guardan con la ACL restrictiva y el borrado debe ser real (RGPD).
 - **El correo escrito a mano pasa por las mismas comprobaciones y la misma aprobación** que uno redactado por la IA.
 

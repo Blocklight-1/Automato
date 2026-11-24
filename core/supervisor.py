@@ -305,3 +305,19 @@ class Supervisor:
     @staticmethod
     def canonical_preview(p: dict) -> str:
         return canonical_dumps({"operation": p["operation"], "args": p["args"]}).decode()
+
+
+def start_production() -> Supervisor:
+    """Arranca el sistema real y espera a que todos los procesos estén listos.
+    Lo usan los comandos de main.py y la interfaz gráfica."""
+    sup = Supervisor(paths.production_data())
+    try:
+        sup.start()
+        sup.wait_for("worker_state", predicate=lambda b: b.get("state") == "running")
+        sup.wait_for("connector_state", timeout=10)
+        sup.wait_for("gateway_state", timeout=10)
+    except BaseException:
+        sup.stop()
+        raise
+    return sup
+

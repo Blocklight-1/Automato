@@ -1,5 +1,8 @@
 """Automato — punto de entrada.
 
+Sin argumentos abre la interfaz gráfica (Fase 3):
+    pythonw -I main.py
+
 Fase 1 (sin interfaz gráfica, sin IA, sin Gmail):
     python -I main.py --selfcheck      arranca todos los procesos, comprueba que
                                        hablan entre sí y los detiene
@@ -67,13 +70,8 @@ def task_wait() -> int:
 
 
 def start_system():
-    from core.supervisor import Supervisor
-    sup = Supervisor(paths.production_data())
-    sup.start()
-    sup.wait_for("worker_state", predicate=lambda b: b.get("state") == "running")
-    sup.wait_for("connector_state", timeout=10)
-    sup.wait_for("gateway_state", timeout=10)
-    return sup
+    from core.supervisor import start_production
+    return start_production()
 
 
 def selfcheck() -> int:
@@ -186,8 +184,8 @@ def main() -> int:
         return selfcheck()
     if args.verify_audit:
         return verify_audit()
-    print("Fase 1: todavía no hay interfaz gráfica. Use --selfcheck o --verify-audit.")
-    return 0
+    from gui import app
+    return app.run(sys.argv)
 
 
 if __name__ == "__main__":
