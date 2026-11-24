@@ -32,7 +32,8 @@ CREATE_NO_WINDOW = 0x08000000
 CONTROL_OUT_TYPES = frozenset({
     "ready", "worker_state", "task_accepted", "task_refused", "task_failed",
     "pending_added", "proposal_rejected", "approval_refused", "executed", "rejected",
-    "pending_expired", "status", "connector_state", "gateway_state", "error"})
+    "pending_expired", "status", "connector_state", "gateway_state", "error",
+    "manual_rejected"})
 
 
 class SupervisorError(Exception):
@@ -244,6 +245,14 @@ class Supervisor:
 
     def submit_task(self, text: str) -> None:
         self.control.send("submit_task", {"text": text})
+
+    def submit_manual(self, to: str, subject: str, body: str) -> None:
+        """Correo escrito por el usuario: el Bridge lo valida igual que una
+        propuesta de la IA y lo deja pendiente de la misma aprobación."""
+        self.audit.write("manual_submitted", chars=len(subject) + len(body))
+        self.control.send("submit_manual", {"operation": "gmail.create_draft",
+                                            "args": {"to": to, "subject": subject,
+                                                     "body": body}})
 
     def approve(self, proposal_id: str) -> None:
         """Firma la aprobaciÃ³n del usuario para el contenido que se le mostrÃ³.

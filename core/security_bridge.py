@@ -55,8 +55,8 @@ MAX_CONNECTOR = 128 * 1024
 HELLO_TIMEOUT = 15.0
 
 WORKER_IN = frozenset({"hello", "proposal", "task_failed", "llm_request"})
-CONTROL_IN = frozenset({"start", "submit_task", "approve", "reject", "status",
-                        "reset_worker", "shutdown"})
+CONTROL_IN = frozenset({"start", "submit_task", "submit_manual", "approve", "reject",
+                        "status", "reset_worker", "shutdown"})
 CONNECTOR_IN = frozenset({"hello", "exec_result"})
 GATEWAY_IN = frozenset({"hello", "completion"})
 
@@ -80,6 +80,10 @@ WORKER_TASK_FAILED = v.Obj(required={
     "code": v.Str(max_len=64, pattern=CODE),
 })
 CONTROL_SUBMIT = v.Obj(required={"text": v.Str(min_len=1, max_len=20000, multiline=True)})
+# Correo escrito por el usuario (sin IA). Pasa por la misma validación que una
+# propuesta de la IA (permissions.validate_proposal) y por la misma aprobación.
+CONTROL_MANUAL = v.Obj(required={"operation": v.Str(min_len=1, max_len=64),
+                                 "args": v.AnyObj(max_keys=10)})
 CONTROL_APPROVE = v.Obj(required={
     "proposal_id": v.Str(min_len=32, max_len=32, pattern=approvals.ID_PATTERN),
     "sha256": v.Str(min_len=64, max_len=64, pattern=approvals.SHA_PATTERN),
@@ -525,6 +529,9 @@ class Bridge:
             elif msg_type == "submit_task":
                 v.check(CONTROL_SUBMIT, body)
                 self.submit_task(body["text"])
+            elif msg_type == "submit_manual":
+                v.check(CONTROL_MANUAL, body)
+                self.submit_manual(body)
             elif msg_type == "approve":
                 v.check(CONTROL_APPROVE, body)
                 self.approve(body)
@@ -582,6 +589,41 @@ class Bridge:
             return
         self.audit.write("task_submitted", task_id=task_id, chars=len(text), gen=w.gen)
         self.notify("task_accepted", task_id=task_id)
+
+    def submit_manual(self, body: dict) -> None:
+        """Correo escrito por el usuario: mismas comprobaciones que una propuesta
+        de la IA, salvo la regla recipient_not_in_task (aquí el destinatario lo
+        teclea el propio usuario en su campo)."""
+        size = len(json.dumps(body["args"], ensure_ascii=False))
+
+        def reject(code: str, path: str = "") -> None:
+            self.audit.write("manual_rejected", code=code, path=path,
+                             operation=body["operation"][:64], args_size=size)
+            self.notify("manual_rejected", code=code, path=path)
+
+        if sum(1 for p in self.pending.values() if p["status"] == "pending") >=                 self.policy.limits["max_pending"]:
+            return reject("too_many_pending")
+        try:
+            canonical, warnings = permissions.validate_proposal(
+                body["operation"], body["args"], self.policy)
+        except v.ValidationError as e:
+            return reject(e.code, e.path)
+        op = canonical["operation"]
+        if self._count_today(op) >= self.policy.max_per_day(op):
+            return reject("daily_limit_reached")
+        if op not in self.connector_ops:
+            warnings = [*warnings, "connector_unavailable"]
+        proposal_id = secrets.token_hex(16)
+        sha = permissions.content_hash(canonical)
+        expires = int(time.time()) + self.policy.ttl
+        self.pending[proposal_id] = {"canonical": canonical, "sha256": sha, "expires": expires,
+                                     "status": "pending", "task_id": "", "origin": "manual"}
+        self.audit.write("proposal_pending", proposal_id=proposal_id, origin="manual",
+                         operation=op, sha256=sha, args_size=size, warnings=warnings,
+                         policy_sha256=self.policy.sha256)
+        self.notify("pending_added", proposal_id=proposal_id, task_id="", origin="manual",
+                    operation=op, args=canonical["args"], sha256=sha, expires=expires,
+                    warnings=warnings, summary="")
 
     def approve(self, body: dict) -> None:
         pid = body["proposal_id"]

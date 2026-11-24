@@ -113,12 +113,18 @@ class TaskPageTests(unittest.TestCase):
         self.assertEqual(self.page.stack.currentIndex(), 0)
         self.assertIn("dirección", self.page.error.text())
         self.assertEqual(self.page.task.toPlainText(), "hola")      # no se pierde el texto
-        self.page.on_approval_done("executed", {"ok": False, "code": "not_implemented"})
-        self.assertIn("Fase 4", self.page.done_text.text())
-        self.page.on_approval_done("executed", {"ok": True})
-        self.assertEqual(self.page.done_head.text(), "Borrador creado")
-        self.page.on_approval_done("approval_refused", {"code": "expired"})
-        self.assertIn("expired", self.page.done_text.text())
+        pid = "ab" * 16
+        # Solo responde a la aprobación que esta pantalla envió.
+        self.page.on_approval_done("executed", {"proposal_id": pid, "ok": True})
+        self.assertNotEqual(self.page.stack.currentIndex(), 3)
+        for kind, body, check in (
+                ("executed", {"ok": False, "code": "not_implemented"}, "Fase 4"),
+                ("executed", {"ok": True}, "Gmail"),
+                ("approval_refused", {"code": "expired"}, "expired")):
+            self.page.awaiting = pid
+            self.page.on_approval_done(kind, dict(body, proposal_id=pid))
+            self.assertIn(check, self.page.done_text.text())
+            self.assertIsNone(self.page.awaiting)
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 no instalado en gui-libs")
@@ -174,6 +180,53 @@ class ControllerTaskTests(unittest.TestCase):
         self.assertIn(("submit", "Escribe a ana@empresa.es"), calls)
         self.assertIn(("wait", 210), calls)
         self.assertIn(("approve", "ab" * 16), calls)
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 no instalado en gui-libs")
+class ManualPageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        qt_loader.load()
+        cls.app = QApplication.instance() or QApplication(["t", "-platform", "offscreen"])
+        from gui import theme
+        from gui.manual_page import ManualPage
+        cls.ManualPage, cls.tokens = ManualPage, theme.TOKENS["light"]
+
+    def setUp(self):
+        self.page = self.ManualPage(self.tokens)
+        self.sent, self.approved = [], []
+        self.page.manual_submit.connect(lambda *a: self.sent.append(a))
+        self.page.approve.connect(self.approved.append)
+
+    def test_needs_all_fields_and_works_without_ai(self):
+        self.assertFalse(self.page.send_btn.isEnabled())
+        self.page.m_to.setText("ana@empresa.es")
+        self.page.m_subject.setText("Hola")
+        self.assertFalse(self.page.send_btn.isEnabled())
+        self.page.m_body.setPlainText("Texto")
+        self.assertTrue(self.page.send_btn.isEnabled())      # sin proveedor de IA
+        self.page.send_btn.click()
+        self.assertEqual(self.sent, [("ana@empresa.es", "Hola", "Texto")])
+
+    def test_review_and_rejection_messages(self):
+        self.page.m_to.setText("x")
+        self.page.on_task_done("manual_rejected", {"code": "bad_email", "path": "$.args.to"})
+        self.assertIn("dirección", self.page.error.text())
+        self.assertEqual(self.page.m_to.text(), "x")           # no se pierde lo escrito
+        self.page.on_task_done("manual_rejected", {"code": "code_detected:html"})
+        self.assertIn("código", self.page.error.text())
+        self.page.on_task_done("pending_added", proposal(origin="manual"))
+        self.assertEqual(self.page.stack.currentIndex(), 2)
+        self.assertEqual(self.page.title.text(), "Revisa tu correo")
+        self.page.unlock_at = time.monotonic() - 0.1
+        self.page._on_tick()
+        self.page.approve_btn.click()
+        self.assertEqual(self.approved, ["ab" * 16])
+
+    def test_ignores_ai_proposals(self):
+        self.page.on_task_done("pending_added", proposal())
+        self.assertEqual(self.page.stack.currentIndex(), 0)
 
 
 if __name__ == "__main__":

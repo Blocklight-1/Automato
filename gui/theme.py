@@ -62,6 +62,11 @@ QLineEdit:focus, QSpinBox:focus {{ border: 1px solid {accent}; }}
 QPlainTextEdit {{ background: {surface}; color: {ink}; border: 1px solid {line};
     padding: 6px; selection-background-color: {accent}; selection-color: {on_accent}; }}
 QPlainTextEdit:focus {{ border: 1px solid {accent}; }}
+QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: {line}; border-radius: 3px; min-height: 30px; }}
+QScrollBar::handle:vertical:hover {{ background: {muted}; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
 QCheckBox, QRadioButton {{ color: {ink}; spacing: 8px; }}
 QDialog {{ background: {bg}; }}
 QFrame[role="divider"] {{ background: {line}; max-width: 1px; min-width: 1px; }}
@@ -107,6 +112,10 @@ QFrame#sheet {{ background: {surface}; border: 1px solid {line};
     border-left: 3px solid {accent}; }}
 QFrame#rule {{ background: {line}; border: none; }}
 QPlainTextEdit#sheetbody {{ background: {surface}; color: {ink}; border: none; padding: 0; }}
+QLineEdit#sheetfield {{ border: none; border-bottom: 1px solid {line};
+    background: {surface}; padding: 4px 0; border-radius: 0; }}
+QLineEdit#sheetfield:focus {{ border-bottom: 1px solid {accent}; }}
+QPlainTextEdit#sheetbody:focus {{ border: none; }}
 QLabel[role="subject"] {{ font-family: "{display}"; font-size: 13pt; font-weight: 600; }}
 QLabel[role="warnbox"] {{ background: {warn_bg}; color: {ink}; padding: 9px 12px;
     border-left: 3px solid {warn}; }}

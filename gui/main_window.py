@@ -87,6 +87,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.providers_page = None
         self.task_page = None
+        self.manual_page = None
         self.setWindowTitle("Automato")
         self.resize(1040, 660)
         self.setMinimumSize(860, 560)
@@ -106,6 +107,9 @@ class MainWindow(QMainWindow):
             elif key == "task" and task_info is not None:
                 from gui.task_page import TaskPage
                 page = self.task_page = TaskPage(task_info, tokens)
+            elif key == "manual" and task_info is not None:
+                from gui.manual_page import ManualPage
+                page = self.manual_page = ManualPage(tokens)
             elif key == "providers" and provider_service is not None:
                 from gui.providers_page import ProvidersPage
                 page = self.providers_page = ProvidersPage(provider_service, tokens)
@@ -210,6 +214,8 @@ class MainWindow(QMainWindow):
             self.providers_page.apply_tokens(tokens)
         if self.task_page is not None:
             self.task_page.apply_tokens(tokens)
+        if self.manual_page is not None:
+            self.manual_page.apply_tokens(tokens)
 
     def show_starting(self) -> None:
         self.lead.setText("Poniendo en marcha las piezas de Automato…")

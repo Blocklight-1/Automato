@@ -43,9 +43,9 @@ TASK_ERRORS = {
                     "Escríbela, por ejemplo ana@empresa.es.",
     "recipient_not_in_task": "La IA propuso un destinatario que no aparece en tu texto. Por "
                              "seguridad se ha descartado.",
-    "link_not_allowed": "El borrador contenía un enlace y los enlaces están bloqueados.",
-    "link_scheme_not_allowed": "El borrador contenía un enlace y los enlaces están bloqueados.",
-    "invisible_char": "El borrador contenía caracteres invisibles y se ha descartado.",
+    "link_not_allowed": "El texto contiene un enlace y los enlaces están bloqueados.",
+    "link_scheme_not_allowed": "El texto contiene un enlace y los enlaces están bloqueados.",
+    "invisible_char": "El texto contiene caracteres invisibles, que están bloqueados.",
     "daily_limit_reached": "Has llegado al número máximo de borradores de hoy.",
     "too_many_pending": "Hay demasiadas propuestas esperando tu decisión.",
     "too_many_proposals": "La IA hizo demasiados intentos con esta petición.",
@@ -55,6 +55,18 @@ TASK_ERRORS = {
     "no_provider_configured": "No hay ninguna IA elegida. Configúrala en Proveedores de IA.",
     "api_key_missing": "Falta la clave del proveedor. Guárdala en Proveedores de IA.",
     "timeout": "La IA no terminó a tiempo. Prueba otra vez.",
+    "bad_email": "La dirección del destinatario no es válida. Escribe una sola dirección, "
+                 "como ana@empresa.es.",
+    "recipient_blocked": "Ese dominio está bloqueado en las reglas de seguridad.",
+    "recipient_not_allowed": "Ese dominio no está entre los permitidos en las reglas de "
+                             "seguridad.",
+    "empty_text": "El asunto y el texto no pueden estar vacíos.",
+    "forbidden_char": "Hay caracteres no permitidos (de control). Quítalos y vuelve a probar.",
+    "newline_not_allowed": "El destinatario y el asunto deben ir en una sola línea.",
+    "bad_length": "Algún campo es demasiado largo o demasiado corto.",
+    "code_detected": "El texto contiene algo que parece código (HTML, scripts u órdenes) y "
+                     "está bloqueado.",
+    "manual_timeout": "Automato no respondió a tiempo al comprobar el correo. Prueba otra vez.",
 }
 
 WARNINGS = {
@@ -72,8 +84,11 @@ def explain(code: str) -> str:
     code = str(code)
     if code in TASK_ERRORS:
         return TASK_ERRORS[code]
-    base = code.split("@")[0].split(":")[-1]
-    return TASK_ERRORS.get(base, f"No hay borrador (motivo: {code}).")
+    base = code.split("@")[0]
+    if base.startswith("code_detected"):
+        return TASK_ERRORS["code_detected"]
+    base = base.split(":")[-1]
+    return TASK_ERRORS.get(base, f"No se ha podido preparar (motivo: {code}).")
 
 
 def _sheet_text(read_only: bool = True) -> QPlainTextEdit:
@@ -91,6 +106,14 @@ class TaskPage(QWidget):
     approve = Signal(str)         # proposal_id
     reject = Signal(str)          # proposal_id
 
+    TITLE = "Pedir un correo a la IA"
+    REVIEW_TITLE = "Revisa el borrador"
+    REVIEW_LEAD = ("Lee el borrador. Si lo apruebas, Automato lo firma y lo entrega tal cual: "
+                   "nadie puede cambiarlo después.")
+    AGAIN = "Pedir otro correo"
+    ASKED = "Tu petición"
+    BACK = "Volver a mi petición"
+
     def __init__(self, info, tokens: dict):
         """`info()` devuelve (texto del proveedor activo o None, espera máxima en s)."""
         super().__init__()
@@ -101,7 +124,8 @@ class TaskPage(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(44, 34, 44, 30)
         v.setSpacing(10)
-        self.title = label("Pedir un correo a la IA", "h1")
+        self.title = label(self.TITLE, "h1")
+        self.awaiting: str | None = None
         v.addWidget(self.title)
         self.stack = QStackedWidget()
         v.addWidget(self.stack, 1)
@@ -169,7 +193,7 @@ class TaskPage(QWidget):
         self.elapsed = label("", "muted")
         v.addWidget(self.elapsed)
         v.addSpacing(14)
-        v.addWidget(label("Tu petición", "h3"))
+        v.addWidget(label(self.ASKED, "h3"))
         self.asked = label("", "muted", wrap=True)
         self.asked.setMaximumWidth(640)
         v.addWidget(self.asked)
@@ -181,9 +205,7 @@ class TaskPage(QWidget):
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(10)
-        self.review_lead = label("Lee el borrador. Si lo apruebas, Automato lo firma y lo "
-                                 "entrega tal cual: nadie puede cambiarlo después.", "lead",
-                                 wrap=True)
+        self.review_lead = label(self.REVIEW_LEAD, "lead", wrap=True)
         self.review_lead.setMaximumWidth(640)
         v.addWidget(self.review_lead)
         self.warn = label("", "warnbox", wrap=True)
@@ -268,9 +290,9 @@ class TaskPage(QWidget):
         v.addWidget(self.done_text)
         v.addSpacing(12)
         row = QHBoxLayout()
-        again = QPushButton("Pedir otro correo")
+        again = QPushButton(self.AGAIN)
         again.clicked.connect(lambda: self.show_compose(keep_text=False))
-        self.retry_btn = QPushButton("Volver a mi petición")
+        self.retry_btn = QPushButton(self.BACK)
         self.retry_btn.setProperty("variant", "quiet")
         self.retry_btn.clicked.connect(lambda: self.show_compose(keep_text=True))
         row.addWidget(again)
@@ -293,7 +315,7 @@ class TaskPage(QWidget):
         self.proposal = None
         if not keep_text:
             self.task.clear()
-        self.title.setText("Pedir un correo a la IA")
+        self.title.setText(self.TITLE)
         self.error.setText(error or "")
         self.error.setVisible(bool(error))
         self.refresh_info()
@@ -310,7 +332,7 @@ class TaskPage(QWidget):
         self._on_task_changed()
 
     def show_working(self, text: str) -> None:
-        self.title.setText("Pedir un correo a la IA")
+        self.title.setText(self.TITLE)
         self.asked.setText(text)
         self.started_at = time.monotonic()
         self.stack.setCurrentIndex(1)
@@ -320,7 +342,7 @@ class TaskPage(QWidget):
     def show_proposal(self, p: dict) -> None:
         self.proposal = p
         args = p["args"]
-        self.title.setText("Revisa el borrador")
+        self.title.setText(self.REVIEW_TITLE)
         warns = [WARNINGS.get(w, w) for w in p.get("warnings", [])]
         self.warn.setText("\n".join(warns))
         self.warn.setVisible(bool(warns))
@@ -341,7 +363,7 @@ class TaskPage(QWidget):
     def show_done(self, head: str, text: str, *, retry: bool = False) -> None:
         self.tick.stop()
         self.proposal = None
-        self.title.setText("Pedir un correo a la IA")
+        self.title.setText(self.TITLE)
         self.done_head.setText(head)
         self.done_text.setText(text)
         self.retry_btn.setVisible(retry)
@@ -355,6 +377,10 @@ class TaskPage(QWidget):
             self.show_compose(keep_text=True, error=explain(body.get("code", kind)))
 
     def on_approval_done(self, kind: str, body: dict) -> None:
+        # La señal es común a varias pantallas: solo responde la que aprobó.
+        if self.awaiting is None or body.get("proposal_id") != self.awaiting:
+            return
+        self.awaiting = None
         if kind == "executed" and body.get("ok"):
             self.show_done("Borrador creado", "Está en tus borradores de Gmail. Revísalo allí "
                            "antes de enviarlo.")
@@ -386,6 +412,7 @@ class TaskPage(QWidget):
         self.reject_btn.setEnabled(False)
         self.tick.stop()
         self.a_expires.setText("Firmando y entregando…")
+        self.awaiting = pid
         self.approve.emit(pid)
 
     def _reject(self) -> None:

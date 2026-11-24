@@ -58,6 +58,7 @@ def _make_controller():
         failed = Signal(str)
         task_done = Signal(str, dict)       # tipo de evento, cuerpo
         approval_done = Signal(str, dict)
+        manual_done = Signal(str, dict)
 
         def __init__(self, starter=None):
             super().__init__()
@@ -151,7 +152,27 @@ def _make_controller():
                     kind, body = "error", {"code": str(e) or "error"}
                 except Exception as e:  # noqa: BLE001
                     kind, body = "error", {"code": e.__class__.__name__}
-                self.approval_done.emit(kind, dict(body))
+                body = dict(body)
+                body.setdefault("proposal_id", proposal_id)
+                self.approval_done.emit(kind, body)
+            self._run(go, wait=True)
+
+        def submit_manual(self, to: str, subject: str, body: str) -> None:
+            def go():
+                from core.supervisor import SupervisorError
+                if self.sup is None:
+                    self.manual_done.emit("manual_rejected", {"code": "worker_unavailable"})
+                    return
+                try:
+                    mark = self.sup.mark()
+                    self.sup.submit_manual(to, subject, body)
+                    kind, res = self.sup.wait_any(("pending_added", "manual_rejected"),
+                                                  since=mark, timeout=20)
+                except SupervisorError:
+                    kind, res = "manual_rejected", {"code": "manual_timeout"}
+                except Exception as e:  # noqa: BLE001
+                    kind, res = "manual_rejected", {"code": e.__class__.__name__}
+                self.manual_done.emit(kind, dict(res))
             self._run(go, wait=True)
 
         def reject(self, proposal_id: str) -> None:
@@ -233,6 +254,13 @@ def build(argv: list[str], starter=None, provider_service=None):
         tp.reject.connect(ctl.reject)
         ctl.task_done.connect(tp.on_task_done)
         ctl.approval_done.connect(tp.on_approval_done)
+    if win.manual_page is not None:
+        mp = win.manual_page
+        mp.manual_submit.connect(ctl.submit_manual)
+        mp.approve.connect(ctl.approve)
+        mp.reject.connect(ctl.reject)
+        ctl.manual_done.connect(mp.on_task_done)
+        ctl.approval_done.connect(mp.on_approval_done)
     watchdog = QTimer(win)
     watchdog.setInterval(2000)
     watchdog.timeout.connect(lambda: ctl.lost() and (watchdog.stop(), win.show_lost()))
