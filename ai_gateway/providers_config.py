@@ -30,6 +30,8 @@ TOKEN_PARAMS = ("max_tokens", "max_completion_tokens")
 PROVIDER_ID = re.compile(r"[a-z][a-z0-9_-]{1,31}")
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+# Hosts del correo y del inicio de sesión de Google: solo del conector, nunca de la IA.
+from ai_gateway.http_client import MAIL_ACCOUNT_HOSTS  # noqa: E402
 
 DEFAULT_LIMITS = {
     "requests_per_minute": 30,
@@ -133,6 +135,10 @@ def validate_base_url(url: str) -> str:
         raise v.ValidationError("http_only_for_local")
     if host.startswith("xn--") or ".xn--" in host:
         raise v.ValidationError("idn_not_allowed")
+    if host.rstrip(".") in MAIL_ACCOUNT_HOSTS:
+        # Regla del usuario: la IA no habla jamás con la API de Gmail ni con el
+        # inicio de sesión de Google. Esos hosts son solo del conector.
+        raise v.ValidationError("mail_host_not_allowed")
     try:
         ip = ipaddress.ip_address(host)
         if parts.scheme == "https" and (ip.is_private or ip.is_link_local or ip.is_multicast):

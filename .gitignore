@@ -19,3 +19,6 @@ venv/
 .vscode/
 .idea/
 .claude/settings.local.json
+
+# Mapa del proyecto (graphify, local)
+graphify-out/

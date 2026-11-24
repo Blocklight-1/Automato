@@ -42,6 +42,14 @@ def _status_code(status: int) -> str:
             429: "rate_limited"}.get(status, "server_error" if status >= 500 else "http_error")
 
 
+# Regla del usuario: la IA no habla jamás con la API de Gmail ni con el inicio de
+# sesión de Google (solo los usa el conector). Se comprueba al validar la
+# configuración y otra vez aquí, por si el archivo se editó a mano.
+MAIL_ACCOUNT_HOSTS = frozenset({
+    "gmail.googleapis.com", "oauth2.googleapis.com", "accounts.google.com",
+    "www.googleapis.com", "oauth2.google.com", "mail.google.com",
+})
+
 AUTH_STYLES = ("bearer", "x-api-key")
 # Cabeceras fijas que un dialecto puede añadir (nunca las elige el proveedor ni la IA).
 ALLOWED_EXTRA_HEADERS = frozenset({"anthropic-version"})
@@ -57,6 +65,8 @@ class PinnedClient:
         if set(extra_headers) - ALLOWED_EXTRA_HEADERS:
             raise ValueError("extra_headers")
         self.base = urlsplit(base_url)
+        if (self.base.hostname or "").lower().rstrip(".") in MAIL_ACCOUNT_HOSTS:
+            raise ValueError("mail_host_not_allowed")
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.max_bytes = max_response_bytes
