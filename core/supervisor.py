@@ -83,6 +83,8 @@ class Supervisor:
             d.mkdir(parents=True, exist_ok=True)
         winsec.restrict_to_owner(self.data.root)
         permissions.write_default_policy(self.data.policy_file)
+        # Operaciones nuevas de esta versión (p. ej. mail.open_compose).
+        self._policy_added = permissions.add_missing_operations(self.data.policy_file)
         if not paths.RUNTIME_PYTHON.exists():
             raise SupervisorError(
                 f"Falta el Python embebido en {paths.RUNTIME_DIR}. "
@@ -122,6 +124,8 @@ class Supervisor:
         if self.audit.damaged:
             self.audit.write("audit_chain_broken", reason=self.audit.damaged)
         self.audit.write("supervisor_started", pid=os.getpid(), appcontainer=self.ac_name)
+        for op in getattr(self, "_policy_added", []):
+            self.audit.write("policy_operation_added", operation=op)
         self._approval_key = secrets.token_bytes(32)
         REGISTRY.register(self._approval_key)
         self.job = winsec.Job()
@@ -243,16 +247,18 @@ class Supervisor:
                     raise SupervisorError(f"tiempo agotado esperando {types}")
                 self._cond.wait(remaining)
 
-    def submit_task(self, text: str) -> None:
-        self.control.send("submit_task", {"text": text})
+    def submit_task(self, text: str, delivery: str = "gmail_draft") -> None:
+        self.control.send("submit_task", {"text": text, "delivery": delivery})
 
-    def submit_manual(self, to: str, subject: str, body: str) -> None:
+    def submit_manual(self, to: str, subject: str, body: str,
+                      delivery: str = "gmail_draft") -> None:
         """Correo escrito por el usuario: el Bridge lo valida igual que una
         propuesta de la IA y lo deja pendiente de la misma aprobación."""
         self.audit.write("manual_submitted", chars=len(subject) + len(body))
         self.control.send("submit_manual", {"operation": "gmail.create_draft",
                                             "args": {"to": to, "subject": subject,
-                                                     "body": body}})
+                                                     "body": body},
+                                            "delivery": delivery})
 
     def approve(self, proposal_id: str) -> None:
         """Firma la aprobaciÃ³n del usuario para el contenido que se le mostrÃ³.

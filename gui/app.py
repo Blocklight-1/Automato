@@ -121,7 +121,7 @@ def _make_controller():
             self._run(go, wait=True)
 
         # ---------------------------------------------------- tareas
-        def submit_task(self, text: str, wait: int) -> None:
+        def submit_task(self, text: str, wait: int, delivery: str = "gmail_draft") -> None:
             def go():
                 from core.supervisor import SupervisorError
                 if self.sup is None:
@@ -129,7 +129,7 @@ def _make_controller():
                     return
                 try:
                     mark = self.sup.mark()
-                    self.sup.submit_task(text)
+                    self.sup.submit_task(text, delivery)
                     kind, body = self.sup.wait_any(
                         ("pending_added", "task_failed", "proposal_rejected", "task_refused"),
                         since=mark, timeout=wait)
@@ -157,7 +157,8 @@ def _make_controller():
                 self.approval_done.emit(kind, body)
             self._run(go, wait=True)
 
-        def submit_manual(self, to: str, subject: str, body: str) -> None:
+        def submit_manual(self, to: str, subject: str, body: str,
+                          delivery: str = "gmail_draft") -> None:
             def go():
                 from core.supervisor import SupervisorError
                 if self.sup is None:
@@ -165,7 +166,7 @@ def _make_controller():
                     return
                 try:
                     mark = self.sup.mark()
-                    self.sup.submit_manual(to, subject, body)
+                    self.sup.submit_manual(to, subject, body, delivery)
                     kind, res = self.sup.wait_any(("pending_added", "manual_rejected"),
                                                   since=mark, timeout=20)
                 except SupervisorError:
@@ -215,7 +216,7 @@ def build(argv: list[str], starter=None, provider_service=None):
     qt_loader.load()
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
-    from gui import theme
+    from gui import settings, theme
     from gui.main_window import MainWindow
 
     app = QApplication.instance() or QApplication(argv)
@@ -231,6 +232,12 @@ def build(argv: list[str], starter=None, provider_service=None):
     ctl.status.connect(win.show_status)
     ctl.failed.connect(win.show_error)
     win.refresh_requested.connect(lambda: (win.show_checking(), ctl.refresh()))
+
+    def retry() -> None:
+        win.show_starting()
+        ctl.restart()
+        watchdog.start()
+    win.retry_requested.connect(retry)
     app.styleHints().colorSchemeChanged.connect(
         lambda _s: win.apply_tokens(theme.apply(app)))
     def on_config_changed(_message: str) -> None:
@@ -249,14 +256,16 @@ def build(argv: list[str], starter=None, provider_service=None):
         win.providers_page.changed.connect(on_config_changed)
     if win.task_page is not None:
         tp = win.task_page
-        tp.submit.connect(lambda text: ctl.submit_task(text, task_info(provider_service)[1]))
+        tp.submit.connect(lambda text: ctl.submit_task(
+            text, task_info(provider_service)[1], settings.delivery()))
         tp.approve.connect(ctl.approve)
         tp.reject.connect(ctl.reject)
         ctl.task_done.connect(tp.on_task_done)
         ctl.approval_done.connect(tp.on_approval_done)
     if win.manual_page is not None:
         mp = win.manual_page
-        mp.manual_submit.connect(ctl.submit_manual)
+        mp.manual_submit.connect(
+            lambda to, subject, body: ctl.submit_manual(to, subject, body, settings.delivery()))
         mp.approve.connect(ctl.approve)
         mp.reject.connect(ctl.reject)
         ctl.manual_done.connect(mp.on_task_done)

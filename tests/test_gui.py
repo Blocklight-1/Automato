@@ -97,8 +97,8 @@ class GuiTests(unittest.TestCase):
     def test_stations_mapping(self):
         from gui.main_window import stations_from_status
         chain, net = stations_from_status(STATUS)
-        self.assertEqual([s.title for s in chain], ["IA", "Revisión", "Tú", "Gmail"])
-        self.assertEqual([s.state for s in chain], ["ok", "ok", "ok", "warn"])
+        self.assertEqual([s.title for s in chain], ["IA", "Revisión", "Tú", "Tu correo"])
+        self.assertEqual([s.state for s in chain], ["ok", "ok", "ok", "ok"])
         self.assertEqual(net.state, "ok")
         st = dict(STATUS, worker={"state": "crashed"},
                   gateway={"up": True, "status": "api_key_missing", "provider": "P"},
@@ -109,6 +109,20 @@ class GuiTests(unittest.TestCase):
         self.assertEqual(net.state, "warn")
         chain, net = stations_from_status(None, error="x")
         self.assertTrue(all(s.state == "fail" for s in (*chain, net)))
+
+    def test_retry_after_startup_failure(self):
+        retries, refreshes = [], []
+        self.win.retry_requested.connect(lambda: retries.append(1))
+        self.win.refresh_requested.connect(lambda: refreshes.append(1))
+        self.win.show_error("icacls timed out")
+        self.assertEqual(self.win.check_btn.text(), "Reintentar")
+        self.assertTrue(self.win.check_btn.isEnabled())
+        self.win.check_btn.click()
+        self.assertEqual((len(retries), len(refreshes)), (1, 0))
+        self.win.show_status(STATUS)
+        self.assertEqual(self.win.check_btn.text(), "Comprobar ahora")
+        self.win.check_btn.click()
+        self.assertEqual((len(retries), len(refreshes)), (1, 1))
 
     def test_batches_disabled(self):
         from PySide6.QtCore import Qt

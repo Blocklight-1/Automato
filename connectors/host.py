@@ -156,8 +156,9 @@ def run_with(backend: Backend) -> int:
 
 
 def main() -> int:
+    from connectors.compose.backend import ComposeBackend, CompositeBackend
     from connectors.gmail.backend import GmailBackend
-    return run_with(GmailBackend())
+    return run_with(CompositeBackend(GmailBackend(), ComposeBackend()))
 
 
 if __name__ == "__main__":

@@ -79,11 +79,17 @@ WORKER_TASK_FAILED = v.Obj(required={
     "task_id": v.Str(min_len=32, max_len=32, pattern=TASK_ID),
     "code": v.Str(max_len=64, pattern=CODE),
 })
-CONTROL_SUBMIT = v.Obj(required={"text": v.Str(min_len=1, max_len=20000, multiline=True)})
+# Dónde acaba el correo aprobado. Lo decide el usuario (canal de control),
+# nunca la IA: "gmail_draft" = borrador por la API (Fase 4); el resto abre el
+# correo preparado para que el usuario pulse Enviar (core/compose_links.py).
+DELIVERIES = ("gmail_draft", "gmail_web", "outlook_web", "mailto")
+CONTROL_SUBMIT = v.Obj(required={"text": v.Str(min_len=1, max_len=20000, multiline=True)},
+                       optional={"delivery": v.Str(min_len=1, max_len=32)})
 # Correo escrito por el usuario (sin IA). Pasa por la misma validación que una
 # propuesta de la IA (permissions.validate_proposal) y por la misma aprobación.
 CONTROL_MANUAL = v.Obj(required={"operation": v.Str(min_len=1, max_len=64),
-                                 "args": v.AnyObj(max_keys=10)})
+                                 "args": v.AnyObj(max_keys=10)},
+                       optional={"delivery": v.Str(min_len=1, max_len=32)})
 CONTROL_APPROVE = v.Obj(required={
     "proposal_id": v.Str(min_len=32, max_len=32, pattern=approvals.ID_PATTERN),
     "sha256": v.Str(min_len=64, max_len=64, pattern=approvals.SHA_PATTERN),
@@ -473,6 +479,11 @@ class Bridge:
         if task is None or task["gen"] != w.gen:
             reject("unknown_task")
             return
+        # La IA solo propone borradores. Dónde se abre el correo (vía) lo fija
+        # el usuario; una propuesta de "abrir" directamente se rechaza.
+        if body["operation"] in permissions.OPERATIONS and                 body["operation"] != "gmail.create_draft":
+            reject("operation_not_allowed_for_ai")
+            return
         task["proposals"] += 1
         if task["proposals"] > self.policy.limits["max_proposals_per_task"]:
             reject("too_many_proposals")
@@ -497,6 +508,13 @@ class Bridge:
         if op == "gmail.create_draft" and not _mentions(task["text"], canonical["args"]["to"]):
             reject("recipient_not_in_task")
             return
+        try:
+            canonical, warnings = self._apply_delivery(canonical, warnings,
+                                                       task.get("delivery", "gmail_draft"))
+        except v.ValidationError as e:
+            reject(e.code)
+            return
+        op = canonical["operation"]
         if self._count_today(op) >= self.policy.max_per_day(op):
             reject("daily_limit_reached")
             return
@@ -528,10 +546,10 @@ class Bridge:
                 self.spawn_worker()
             elif msg_type == "submit_task":
                 v.check(CONTROL_SUBMIT, body)
-                self.submit_task(body["text"])
+                self.submit_task(body["text"], self._delivery(body))
             elif msg_type == "submit_manual":
                 v.check(CONTROL_MANUAL, body)
-                self.submit_manual(body)
+                self.submit_manual(body, self._delivery(body))
             elif msg_type == "approve":
                 v.check(CONTROL_APPROVE, body)
                 self.approve(body)
@@ -569,7 +587,29 @@ class Bridge:
             "gateway": dict(self.gateway_info),
         }
 
-    def submit_task(self, text: str) -> None:
+    @staticmethod
+    def _delivery(body: dict) -> str:
+        d = body.get("delivery", "gmail_draft")
+        if d not in DELIVERIES:
+            raise v.ValidationError("bad_delivery", "$.delivery")
+        return d
+
+    def _apply_delivery(self, canonical: dict, warnings: list, delivery: str):
+        """Convierte un borrador validado en "abrir el correo preparado" si el
+        usuario eligió esa vía. Si no cabe en el enlace, se deja como borrador
+        con el aviso too_long_for_link: la interfaz lo muestra y no deja
+        aprobarlo (y el conector no sabría abrirlo)."""
+        if canonical["operation"] != "gmail.create_draft" or delivery == "gmail_draft":
+            return canonical, warnings
+        try:
+            return permissions.validate_proposal(
+                "mail.open_compose", {**canonical["args"], "via": delivery}, self.policy)
+        except v.ValidationError as e:
+            if e.code == "too_long_for_link":
+                return canonical, [*warnings, "too_long_for_link"]
+            raise
+
+    def submit_task(self, text: str, delivery: str = "gmail_draft") -> None:
         text = v.normalize_text(text)
         if len(text) > self.policy.limits["max_task_chars"]:
             self.notify("task_refused", code="task_too_long")
@@ -580,7 +620,8 @@ class Bridge:
             return
         task_id = secrets.token_hex(16)
         self.tasks[task_id] = {"gen": w.gen, "proposals": 0, "issued": time.monotonic(),
-                               "text": text, "llm_calls": 0, "llm_busy": False}
+                               "text": text, "llm_calls": 0, "llm_busy": False,
+                               "delivery": delivery}
         try:
             w.channel.send("task", {"task_id": task_id, "text": text})
         except (ChannelClosed, ProtocolError):
@@ -590,7 +631,7 @@ class Bridge:
         self.audit.write("task_submitted", task_id=task_id, chars=len(text), gen=w.gen)
         self.notify("task_accepted", task_id=task_id)
 
-    def submit_manual(self, body: dict) -> None:
+    def submit_manual(self, body: dict, delivery: str = "gmail_draft") -> None:
         """Correo escrito por el usuario: mismas comprobaciones que una propuesta
         de la IA, salvo la regla recipient_not_in_task (aquí el destinatario lo
         teclea el propio usuario en su campo)."""
@@ -603,9 +644,12 @@ class Bridge:
 
         if sum(1 for p in self.pending.values() if p["status"] == "pending") >=                 self.policy.limits["max_pending"]:
             return reject("too_many_pending")
+        if body["operation"] != "gmail.create_draft":
+            return reject("unknown_operation")
         try:
             canonical, warnings = permissions.validate_proposal(
                 body["operation"], body["args"], self.policy)
+            canonical, warnings = self._apply_delivery(canonical, warnings, delivery)
         except v.ValidationError as e:
             return reject(e.code, e.path)
         op = canonical["operation"]

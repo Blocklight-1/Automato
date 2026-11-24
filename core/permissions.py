@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from common.ipc import canonical_dumps, strict_loads
+from core import compose_links
 from core import validation as v
 
 DEFAULTS_FILE = Path(__file__).resolve().parent.parent / "config" / "defaults.json"
@@ -48,6 +49,19 @@ OPERATIONS: dict[str, OperationSpec] = {
             "body": v.Str(min_len=1, max_len=20000, multiline=True),
         }),
         description="Crear un borrador en Gmail (no se envía).",
+    ),
+    # Fase 3, paso 5: abrir el correo ya preparado para que el usuario pulse
+    # Enviar. La vía (dónde se abre) la fija el usuario, nunca la IA.
+    "mail.open_compose": OperationSpec(
+        name="mail.open_compose",
+        connector="compose",
+        args_schema=v.Obj(required={
+            "to": v.Str(min_len=3, max_len=254),
+            "subject": v.Str(min_len=1, max_len=200),
+            "body": v.Str(min_len=1, max_len=20000, multiline=True),
+            "via": v.Str(min_len=1, max_len=32),
+        }),
+        description="Abrir el correo preparado para que el usuario lo envíe.",
     ),
 }
 
@@ -113,6 +127,22 @@ def write_default_policy(path: Path) -> None:
         path.write_text(json.dumps(policy.data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def add_missing_operations(path: Path) -> list[str]:
+    """Añade a la política del usuario las operaciones nuevas de esta versión,
+    con sus valores predeterminados. No toca las que ya tiene: si el usuario
+    desactivó una, sigue desactivada. Devuelve las añadidas."""
+    current = parse_policy(path.read_bytes())
+    defaults = parse_policy(DEFAULTS_FILE.read_bytes())
+    missing = [n for n in defaults.data["operations"] if n not in current.data["operations"]]
+    if missing:
+        data = json.loads(json.dumps(current.data))
+        for n in missing:
+            data["operations"][n] = dict(defaults.data["operations"][n])
+        parse_policy(json.dumps(data).encode())  # nunca se guarda algo inválido
+        path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    return missing
+
+
 def validate_proposal(operation, args, policy: Policy) -> tuple[dict, list[str]]:
     """Valida una propuesta y devuelve (contenido_canónico, avisos).
 
@@ -130,7 +160,7 @@ def validate_proposal(operation, args, policy: Policy) -> tuple[dict, list[str]]
     normalized = {k: (v.normalize_text(x) if type(x) is str else x) for k, x in args.items()}
     v.check(spec.args_schema, normalized, "$.args")
 
-    if operation == "gmail.create_draft":
+    if operation in ("gmail.create_draft", "mail.open_compose"):
         normalized["to"] = v.validate_email(normalized["to"])
         domain = normalized["to"].split("@")[1]
         rec = policy.data["recipients"]
@@ -145,7 +175,13 @@ def validate_proposal(operation, args, policy: Policy) -> tuple[dict, list[str]]
             v.check_no_code(normalized[fld], f"$.args.{fld}")
             v.check_links(normalized[fld], allowed_links, f"$.args.{fld}")
         warnings = v.content_warnings(normalized["subject"] + "\n" + normalized["body"])
-    else:  # pragma: no cover - no hay más operaciones en la Fase 1
+        if operation == "mail.open_compose":
+            if normalized["via"] not in compose_links.VIAS:
+                raise v.ValidationError("bad_via", "$.args.via")
+            if not compose_links.fits(normalized["via"], normalized["to"],
+                                      normalized["subject"], normalized["body"]):
+                raise v.ValidationError("too_long_for_link", "$.args.body")
+    else:  # pragma: no cover - no hay más operaciones
         raise v.ValidationError("unknown_operation")
 
     return {"operation": operation, "args": normalized}, warnings

@@ -143,7 +143,7 @@ class ControllerTaskTests(unittest.TestCase):
             def mark(self):
                 return 0
 
-            def submit_task(self, text):
+            def submit_task(self, text, delivery="gmail_draft"):
                 calls.append(("submit", text))
 
             def approve(self, pid):
@@ -227,6 +227,52 @@ class ManualPageTests(unittest.TestCase):
     def test_ignores_ai_proposals(self):
         self.page.on_task_done("pending_added", proposal())
         self.assertEqual(self.page.stack.currentIndex(), 0)
+
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 no instalado en gui-libs")
+class DeliveryPageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        qt_loader.load()
+        cls.app = QApplication.instance() or QApplication(["t", "-platform", "offscreen"])
+        from gui import theme
+        from gui.task_page import TaskPage
+        cls.page = TaskPage(lambda: ("P, m", 60), theme.TOKENS["light"])
+
+    def open_proposal(self, **over):
+        p = proposal(operation="mail.open_compose", warnings=[])
+        p["args"] = dict(p["args"], via="gmail_web")
+        p.update(over)
+        return p
+
+    def test_describes_where_it_opens_and_marks_undocumented(self):
+        self.page.on_task_done("pending_added", self.open_proposal())
+        self.assertIn("Gmail en el navegador", self.page.a_op.text())
+        self.assertIn("no está documentado", self.page.a_op.text())
+
+    def test_too_long_blocks_approval(self):
+        approved = []
+        self.page.approve.connect(approved.append)
+        p = proposal(warnings=["too_long_for_link"])
+        self.page.on_task_done("pending_added", p)
+        self.page.unlock_at = time.monotonic() - 1
+        self.page._on_tick()
+        self.assertFalse(self.page.approve_btn.isEnabled())
+        self.assertEqual(self.page.approve_btn.text(), "No se puede aprobar")
+        self.page._approve()
+        self.assertEqual(approved, [])
+        self.assertIn("demasiado largo", self.page.warn.text())
+
+    def test_opened_result(self):
+        self.page.on_task_done("pending_added", self.open_proposal())
+        self.page.unlock_at = time.monotonic() - 1
+        self.page._on_tick()
+        self.page._approve()
+        self.page.on_approval_done("executed", {"proposal_id": "ab" * 16, "ok": True,
+                                                "code": "opened"})
+        self.assertEqual(self.page.done_head.text(), "Abierto en Gmail en el navegador")
 
 
 if __name__ == "__main__":

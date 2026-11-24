@@ -17,6 +17,7 @@ from PySide6.QtGui import QFont, QTextOption
 from PySide6.QtWidgets import (QFormLayout, QFrame, QHBoxLayout, QPlainTextEdit, QPushButton,
                                QStackedWidget, QVBoxLayout, QWidget)
 
+from core import compose_links
 from gui import theme
 from gui.widgets import label
 
@@ -24,6 +25,19 @@ APPROVE_DELAY = 3          # segundos con el botón de aprobar bloqueado
 MAX_TASK_CHARS = 8000      # igual que config/defaults.json (el Bridge lo vuelve a comprobar)
 
 OPERATIONS = {"gmail.create_draft": "Crear un borrador en Gmail. No se envía nada."}
+
+
+def describe(p: dict) -> str:
+    """Qué hará exactamente la aprobación, en palabras del usuario."""
+    if p["operation"] == "mail.open_compose":
+        via = p["args"].get("via", "")
+        text = (f"Abrir el correo en {compose_links.LABELS.get(via, via)} para que lo "
+                "revises y pulses Enviar. Automato no lo envía.")
+        if via in compose_links.UNDOCUMENTED:
+            text += (" Este enlace no está documentado oficialmente; si deja de funcionar, "
+                     "elige otra opción en Ajustes.")
+        return text
+    return OPERATIONS.get(p["operation"], p["operation"])
 
 TASK_ERRORS = {
     "provider:timeout": "El modelo no respondió a tiempo. Si razona antes de contestar, "
@@ -67,6 +81,8 @@ TASK_ERRORS = {
     "code_detected": "El texto contiene algo que parece código (HTML, scripts u órdenes) y "
                      "está bloqueado.",
     "manual_timeout": "Automato no respondió a tiempo al comprobar el correo. Prueba otra vez.",
+    "too_long_for_link": "El correo es demasiado largo para abrirlo con un enlace. Acórtalo.",
+    "bad_delivery": "La opción para abrir el correo no es válida. Revísala en Ajustes.",
 }
 
 WARNINGS = {
@@ -77,7 +93,12 @@ WARNINGS = {
     "placeholders_to_fill": "Hay datos entre corchetes, como [TU NOMBRE], que tendrás que "
                             "rellenar antes de enviar el correo.",
     "connector_unavailable": "La conexión con Gmail no está disponible ahora mismo.",
+    "too_long_for_link": "Este correo es demasiado largo para abrirlo con un enlace (unos "
+                         "2 000 caracteres una vez codificado). No se puede aprobar así: "
+                         "acórtalo y vuelve a intentarlo.",
 }
+
+BLOCKING = frozenset({"too_long_for_link"})
 
 
 def explain(code: str) -> str:
@@ -126,6 +147,9 @@ class TaskPage(QWidget):
         v.setSpacing(10)
         self.title = label(self.TITLE, "h1")
         self.awaiting: str | None = None
+        self.blocked = False
+        self.approve_text = "Aprobar borrador"
+        self.last_via: str | None = None
         v.addWidget(self.title)
         self.stack = QStackedWidget()
         v.addWidget(self.stack, 1)
@@ -349,7 +373,10 @@ class TaskPage(QWidget):
         self.s_to.setText(args["to"])
         self.s_subject.setText(args["subject"])
         self.s_body.setPlainText(args["body"])
-        self.a_op.setText(OPERATIONS.get(p["operation"], p["operation"]))
+        self.a_op.setText(describe(p))
+        self.blocked = bool(BLOCKING & set(p.get("warnings", [])))
+        self.approve_text = ("Aprobar y abrir" if p["operation"] == "mail.open_compose"
+                             else "Aprobar borrador")
         self.a_to.setText(args["to"])
         self.a_sha.setText(p["sha256"][:16])
         self.approve_btn.setEnabled(False)
@@ -381,7 +408,12 @@ class TaskPage(QWidget):
         if self.awaiting is None or body.get("proposal_id") != self.awaiting:
             return
         self.awaiting = None
-        if kind == "executed" and body.get("ok"):
+        if kind == "executed" and body.get("ok") and body.get("code") == "opened":
+            where = compose_links.LABELS.get(self.last_via or "", "tu correo")
+            self.show_done(f"Abierto en {where}",
+                           "Revísalo allí y pulsa Enviar cuando quieras. Automato no lo ha "
+                           "enviado. El texto queda en el historial del navegador.")
+        elif kind == "executed" and body.get("ok"):
             self.show_done("Borrador creado", "Está en tus borradores de Gmail. Revísalo allí "
                            "antes de enviarlo.")
         elif kind == "executed" and body.get("code") == "not_implemented":
@@ -402,7 +434,7 @@ class TaskPage(QWidget):
         self.submit.emit(text)
 
     def _approve(self) -> None:
-        if self.proposal is None or time.monotonic() < self.unlock_at:
+        if self.proposal is None or time.monotonic() < self.unlock_at or self.blocked:
             return
         if self.proposal["expires"] <= time.time():
             self._expired()
@@ -413,6 +445,7 @@ class TaskPage(QWidget):
         self.tick.stop()
         self.a_expires.setText("Firmando y entregando…")
         self.awaiting = pid
+        self.last_via = self.proposal["args"].get("via")
         self.approve.emit(pid)
 
     def _reject(self) -> None:
@@ -445,12 +478,15 @@ class TaskPage(QWidget):
             self.a_expires.setText(f"Caduca en {int(left) // 60}:{int(left) % 60:02d} si no "
                                    "decides.")
             lock = self.unlock_at - time.monotonic()
-            if lock > 0:
+            if self.blocked:
                 self.approve_btn.setEnabled(False)
-                self.approve_btn.setText(f"Aprobar borrador ({int(lock) + 1})")
+                self.approve_btn.setText("No se puede aprobar")
+            elif lock > 0:
+                self.approve_btn.setEnabled(False)
+                self.approve_btn.setText(f"{self.approve_text} ({int(lock) + 1})")
             elif not self.approve_btn.isEnabled() and self.reject_btn.isEnabled():
                 self.approve_btn.setEnabled(True)
-                self.approve_btn.setText("Aprobar borrador")
+                self.approve_btn.setText(self.approve_text)
 
     def _on_task_changed(self) -> None:
         n = len(self.task.toPlainText())

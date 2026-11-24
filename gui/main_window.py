@@ -25,7 +25,7 @@ def stations_from_status(st: dict | None, error: str | None = None
     bridge = Station("Revisión", "Comprueba cada propuesta antes de enseñártela",
                      "idle", "Arrancando…")
     you = Station("Tú", "Lees el correo y decides si se aprueba", "idle", "Arrancando…")
-    out = Station("Gmail", "Solo puede crear borradores aprobados", "idle", "Arrancando…")
+    out = Station("Tu correo", "Solo abre los correos que has aprobado", "idle", "Arrancando…")
     net = Station("Salida a internet", "La única pieza con red: habla con tu proveedor de IA",
                   "idle", "Arrancando…")
     chain = [ai, bridge, you, out]
@@ -47,7 +47,7 @@ def stations_from_status(st: dict | None, error: str | None = None
                   else "Nada pendiente de aprobar")
     c = st.get("connector", {})
     if c.get("up"):
-        out.state, out.detail = "warn", "En marcha. Gmail aún no está conectado."
+        out.state, out.detail = "ok", "En marcha"
     else:
         out.state, out.detail = "fail", "Detenido"
     gw = st.get("gateway", {})
@@ -82,6 +82,7 @@ PAGES = (
 
 class MainWindow(QMainWindow):
     refresh_requested = Signal()
+    retry_requested = Signal()
 
     def __init__(self, tokens: dict, provider_service=None, task_info=None):
         super().__init__()
@@ -145,7 +146,7 @@ class MainWindow(QMainWindow):
                 item.setToolTip("Llegará en una fase posterior.")
             self.nav.addItem(item)
         v.addWidget(self.nav, 1)
-        foot = label("Solo crea borradores. Nada se envía sin tu aprobación.", "muted",
+        foot = label("Automato nunca envía: tú apruebas y tú pulsas Enviar.", "muted",
                      wrap=True)
         foot.setContentsMargins(17, 0, 14, 0)
         v.addWidget(foot)
@@ -194,7 +195,9 @@ class MainWindow(QMainWindow):
         v.addSpacing(12)
         row = QHBoxLayout()
         self.check_btn = QPushButton("Comprobar ahora")
-        self.check_btn.clicked.connect(self.refresh_requested.emit)
+        self.failed = False
+        self.check_btn.clicked.connect(
+            lambda: (self.retry_requested if self.failed else self.refresh_requested).emit())
         row.addWidget(self.check_btn)
         row.addStretch(1)
         v.addLayout(row)
@@ -220,6 +223,8 @@ class MainWindow(QMainWindow):
     def show_starting(self) -> None:
         self.lead.setText("Poniendo en marcha las piezas de Automato…")
         self.banner.hide()
+        self.failed = False
+        self.check_btn.setText("Comprobar ahora")
         self.check_btn.setEnabled(False)
         self.chain.set_state(*stations_from_status(None))
 
@@ -229,6 +234,8 @@ class MainWindow(QMainWindow):
 
     def show_status(self, st: dict) -> None:
         self.banner.hide()
+        self.failed = False
+        self.check_btn.setText("Comprobar ahora")
         self.check_btn.setEnabled(True)
         chain, net = stations_from_status(st)
         self.chain.set_state(chain, net)
@@ -245,7 +252,9 @@ class MainWindow(QMainWindow):
         self.f_checked.setText(time.strftime("Hoy a las %H:%M:%S"))
 
     def show_error(self, message: str) -> None:
-        self.check_btn.setEnabled(False)
+        self.failed = True
+        self.check_btn.setText("Reintentar")
+        self.check_btn.setEnabled(True)
         self.chain.set_state(*stations_from_status(None, error=message))
         self.lead.setText("Automato no ha podido arrancar.")
         for f in (self.f_provider, self.f_policy, self.f_checked):
@@ -255,4 +264,5 @@ class MainWindow(QMainWindow):
 
     def show_lost(self) -> None:
         self.show_error("Un proceso interno se ha detenido y Automato ha dejado de "
-                        "funcionar de forma segura. Cierra Automato y vuelve a abrirlo.")
+                        "funcionar de forma segura. Pulsa Reintentar para ponerlo en marcha "
+                        "de nuevo.")
