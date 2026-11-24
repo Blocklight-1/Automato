@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 from common.ipc import Channel, ChannelClosed, ProtocolError, canonical_dumps
+from connectors.gmail import oauth
 from core import approvals, paths, permissions, winsec
 from core.audit_log import KEY_NAME, AuditLog
 from core.redaction import REGISTRY
@@ -34,6 +35,8 @@ CONTROL_OUT_TYPES = frozenset({
     "pending_added", "proposal_rejected", "approval_refused", "executed", "rejected",
     "pending_expired", "status", "connector_state", "gateway_state", "error",
     "manual_rejected"})
+# Mensajes que el conector puede enviar al Supervisor (Fase 4: cuenta de Gmail).
+CONNECTOR_OUT_TYPES = frozenset({"gmail_auth_url", "gmail_state"})
 
 
 class SupervisorError(Exception):
@@ -45,8 +48,13 @@ class Supervisor:
                  audit_key: str = KEY_NAME, worker_script: Path | None = None,
                  connector_script: Path | None = None,
                  extra_sandbox_dirs: tuple[Path, ...] = (),
-                 breaker_max: int = 3, breaker_window: float = 600.0):
+                 breaker_max: int = 3, breaker_window: float = 600.0,
+                 url_opener=None):
         self.data = data
+        # Abre la página de Google en el navegador (os.startfile; las pruebas lo sustituyen).
+        self.url_opener = url_opener or os.startfile
+        self.conn_ctl: Channel | None = None
+        self._gmail_client_id: str | None = None
         self.ac_name = ac_name
         self.audit_key = audit_key
         self.worker_script = worker_script or paths.CODE_ROOT / "ai_engine" / "worker.py"
@@ -154,10 +162,17 @@ class Supervisor:
             self.connector = self._spawn(
                 self.connector_script,
                 [*common, "--bridge-read", str(h["b2c_r"]), "--bridge-write", str(h["c2b_w"])],
-                [h["b2c_r"], h["c2b_w"]], stdout=subprocess.DEVNULL, name="connector")
-            init = Channel(-1, self.connector.stdin.fileno(), max_in=0, max_out=4096)
-            init.send("init", {"approval_key": self._approval_key.hex()})
+                [h["b2c_r"], h["c2b_w"]], stdout=subprocess.PIPE, name="connector")
+            # stdin/stdout del conector: primero la clave de aprobación y luego
+            # el canal de control de la cuenta de Gmail (solo Supervisor<->Conector).
+            self.conn_ctl = Channel(os.dup(self.connector.stdout.fileno()),
+                                    os.dup(self.connector.stdin.fileno()),
+                                    max_in=8192, max_out=4096,
+                                    allowed_in=CONNECTOR_OUT_TYPES)
+            self.connector.stdout.close()
             self.connector.stdin.close()
+            self.conn_ctl.send("init", {"approval_key": self._approval_key.hex()})
+            threading.Thread(target=self._read_connector, daemon=True).start()
 
             self.bridge = self._spawn(
                 paths.CODE_ROOT / "core" / "security_bridge.py",
@@ -201,6 +216,43 @@ class Supervisor:
                     self.pending.pop(body.get("proposal_id"), None)
                 self.history.append((msg_type, body))
                 self._cond.notify_all()
+
+    def _read_connector(self) -> None:
+        while True:
+            try:
+                msg_type, body = self.conn_ctl.recv()
+            except (ChannelClosed, ProtocolError) as e:
+                if not self._stopping:
+                    self.audit.write("connector_control_lost", code=getattr(e, "code", "closed"))
+                return
+            if msg_type == "gmail_auth_url":
+                self._open_auth_url(body.get("url"))
+                continue
+            with self._cond:
+                self.history.append((msg_type, body))
+                self._cond.notify_all()
+
+    def _open_auth_url(self, url) -> None:
+        """Comprueba la página de Google que pide abrir el conector y la abre."""
+        try:
+            if not self._gmail_client_id:
+                raise oauth.OAuthError("no_connect_requested")
+            oauth.check_auth_url(url, self._gmail_client_id)
+        except oauth.OAuthError as e:
+            self.audit.write("gmail_auth_url_refused", code=e.code)
+            self.conn_ctl.send("gmail_cancel", {})
+            with self._cond:
+                self.history.append(("gmail_auth_refused", {"code": e.code}))
+                self._cond.notify_all()
+            return
+        self.audit.write("gmail_auth_url_opened")
+        try:
+            self.url_opener(url)
+        except OSError:
+            self.audit.write("gmail_auth_url_open_failed")
+        with self._cond:
+            self.history.append(("gmail_auth_opened", {}))
+            self._cond.notify_all()
 
     # ------------------------------------------------------------ API
     def mark(self) -> int:
@@ -289,6 +341,37 @@ class Supervisor:
         self.control.send("status", {})
         return self.wait_for("status", since=mark)
 
+    # -- cuenta de Gmail (Fase 4) ---------------------------------------
+    def gmail_connect(self, client_id: str, client_secret: str | None = None) -> None:
+        """Inicia la conexión: el conector prepara la página de Google y esta
+        clase la comprueba y la abre en el navegador. El resultado llega como
+        evento "gmail_state"."""
+        if not oauth.valid_client_id(client_id):
+            raise SupervisorError("identificador de cliente de Google no válido")
+        if client_secret is not None and not oauth.valid_client_secret(client_secret):
+            raise SupervisorError("secreto de cliente de Google no válido")
+        self._gmail_client_id = client_id
+        self.audit.write("user_gmail_connect")
+        body = {"client_id": client_id}
+        if client_secret:
+            REGISTRY.register(client_secret)
+            body["client_secret"] = client_secret
+        self.conn_ctl.send("gmail_connect", body)
+
+    def gmail_cancel(self) -> None:
+        self.conn_ctl.send("gmail_cancel", {})
+
+    def gmail_disconnect(self) -> dict:
+        self.audit.write("user_gmail_disconnect")
+        mark = self.mark()
+        self.conn_ctl.send("gmail_disconnect", {})
+        return self.wait_for("gmail_state", since=mark, timeout=40)
+
+    def gmail_status(self) -> dict:
+        mark = self.mark()
+        self.conn_ctl.send("gmail_status", {})
+        return self.wait_for("gmail_state", since=mark, timeout=10)
+
     def reset_worker(self) -> None:
         self.audit.write("user_reset_worker")
         self.control.send("reset_worker", {})
@@ -310,6 +393,8 @@ class Supervisor:
             self.job.close()  # KILL_ON_JOB_CLOSE: termina cualquier proceso restante
         if self.control:
             self.control.close()
+        if self.conn_ctl:
+            self.conn_ctl.close()
         for log in self._logs:
             log.close()
         if hasattr(self, "audit"):

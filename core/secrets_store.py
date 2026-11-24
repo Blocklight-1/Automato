@@ -7,8 +7,9 @@ Límites:
 * Cualquier proceso que se ejecute como el mismo usuario (sin AppContainer)
   puede leerlos. El AppContainer del AI Worker NO puede (lo comprueban las
   pruebas de aislamiento).
-* Tamaño máximo por secreto: 2560 bytes (límite de Windows). Para el token
-  OAuth de Gmail (Fase 4) se evaluará si cabe o se usará DPAPI sobre archivo.
+* Tamaño máximo por secreto: 2560 bytes (límite de Windows). El token OAuth
+  de Gmail (Fase 4) cabe: se guarda junto con el cliente y la cuenta en
+  `Automato/gmail/oauth` (unos cientos de bytes).
 """
 from __future__ import annotations
 

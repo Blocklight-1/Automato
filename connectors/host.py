@@ -14,8 +14,13 @@ cuenta (defensa en profundidad; no confía en que el Bridge lo haya hecho):
 
 Si algo falla, no se ejecuta nada y se responde con un código de error.
 
-La clave de aprobación llega por stdin desde el Supervisor en el arranque (una
-única trama) y nunca se escribe en disco ni en registros.
+La clave de aprobación llega por stdin desde el Supervisor en el arranque (la
+primera trama) y nunca se escribe en disco ni en registros.
+
+Fase 4: stdin/stdout quedan como CANAL DE CONTROL con el Supervisor, solo para
+la cuenta de Gmail (conectar, cancelar, desconectar y estado). El Bridge y la
+IA no tienen acceso a este canal. Lo que llega por él no puede ejecutar
+ninguna operación: ejecutar sigue exigiendo una aprobación firmada.
 """
 from __future__ import annotations
 
@@ -27,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import argparse  # noqa: E402
 import msvcrt  # noqa: E402
 import os  # noqa: E402
+import threading  # noqa: E402
 import time  # noqa: E402
 
 from common.ipc import Channel, ChannelClosed, ProtocolError  # noqa: E402
@@ -51,17 +57,41 @@ INIT = v.Obj(required={"approval_key": v.Str(min_len=64, max_len=64,
                                               pattern=approvals.TOKEN_PATTERN)})
 
 
+CONTROL_IN = frozenset({"init", "gmail_connect", "gmail_cancel", "gmail_disconnect",
+                        "gmail_status"})
+GMAIL_CONNECT = v.Obj(required={"client_id": v.Str(min_len=20, max_len=128)},
+                      optional={"client_secret": v.Str(min_len=8, max_len=256)})
+EMPTY = v.Obj(required={})
+CONNECT_TIMEOUT = 300.0
+
+# Canal de control con el Supervisor (stdin/stdout). Lo crea read_init().
+CONTROL: Channel | None = None
+
+
 def read_init() -> bytes:
-    ch = Channel(0, -1, max_in=4096, max_out=0, allowed_in=frozenset({"init"}))
-    _, body = ch.recv()
+    """Lee la clave de aprobación (primera trama) y deja abierto el canal de control."""
+    global CONTROL
+    r = os.dup(0)
+    w = os.dup(1)
+    # Nada más puede escribir en el stdout real: cualquier print iría al vacío.
+    devnull = os.open(os.devnull, os.O_RDWR)
+    os.dup2(devnull, 1)
+    os.close(devnull)
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    ch = Channel(r, w, max_in=4096, max_out=4096, allowed_in=CONTROL_IN)
+    t, body = ch.recv()
+    if t != "init":
+        raise ProtocolError("init_expected")
     v.check(INIT, body)
     key = bytes.fromhex(body["approval_key"])
     REGISTRY.register(key)
+    CONTROL = ch
     return key
 
 
 class ConnectorHost:
-    def __init__(self, args, backend: Backend, approval_key: bytes):
+    def __init__(self, args, backend: Backend, approval_key: bytes, account=None,
+                 control: Channel | None = None):
         self.data = paths.DataPaths(Path(args.data_root))
         self.audit = AuditLog.open(self.data.audit_dir / "connector.jsonl", "connector",
                                    args.audit_key)
@@ -74,6 +104,59 @@ class ConnectorHost:
         w = msvcrt.open_osfhandle(args.bridge_write, os.O_WRONLY | os.O_BINARY)
         self.channel = Channel(r, w, max_in=MAX_MSG, max_out=MAX_MSG,
                                allowed_in=frozenset({"execute"}))
+        self.account = account
+        self.control = control if control is not None else CONTROL
+        self._connecting: threading.Thread | None = None
+
+    # ------------------------------------------------------------ control (Supervisor)
+    def _gmail_state(self, state: dict) -> None:
+        self.control.send("gmail_state", state)
+
+    def handle_control(self, msg_type: str, body: dict) -> None:
+        if msg_type == "init":
+            raise ProtocolError("init_repeated")
+        if self.account is None:
+            self._gmail_state({"state": "unavailable", "account": None})
+            return
+        try:
+            v.check(GMAIL_CONNECT if msg_type == "gmail_connect" else EMPTY, body)
+        except v.ValidationError as e:
+            self._gmail_state({**self.account.status(), "code": f"bad_message_{e.code}"[:64]})
+            return
+        if msg_type == "gmail_status":
+            self._gmail_state(self.account.status())
+        elif msg_type == "gmail_cancel":
+            self.account.cancel_connect()
+        elif msg_type == "gmail_disconnect":
+            self._gmail_state(self.account.disconnect())
+        elif msg_type == "gmail_connect":
+            if self._connecting and self._connecting.is_alive():
+                self._gmail_state({**self.account.status(), "code": "busy"})
+                return
+            from connectors.gmail.oauth import OAuthError
+            try:
+                url, ctx = self.account.begin_connect(body["client_id"],
+                                                      body.get("client_secret"))
+            except OAuthError as e:
+                self._gmail_state({**self.account.status(), "code": e.code})
+                return
+            self.control.send("gmail_auth_url", {"url": url})
+
+            def finish():
+                self._gmail_state(self.account.finish_connect(ctx, CONNECT_TIMEOUT))
+            self._connecting = threading.Thread(target=finish, daemon=True)
+            self._connecting.start()
+
+    def _read_control(self) -> None:
+        while True:
+            try:
+                msg_type, body = self.control.recv()
+                self.handle_control(msg_type, body)
+            except ChannelClosed:
+                return
+            except ProtocolError as e:
+                self.audit.write("protocol_violation", component="supervisor", code=e.code)
+                return
 
     def check(self, body: dict) -> tuple[str, dict]:
         """Devuelve (código, args_canónicos). Código 'ok' si se puede ejecutar."""
@@ -108,6 +191,8 @@ class ConnectorHost:
 
     def run(self) -> int:
         self.audit.write("connector_started", pid=os.getpid(), backend=self.backend.name)
+        if self.control is not None:
+            threading.Thread(target=self._read_control, daemon=True).start()
         self.channel.send("hello", {"component": "connector",
                                     "operations": sorted(self.backend.operations)})
         try:
@@ -149,16 +234,29 @@ def parse_args(argv=None):
     return ap.parse_args(argv)
 
 
-def run_with(backend: Backend) -> int:
+def run_with(backend: Backend, account=None) -> int:
     key = read_init()
     args = parse_args()
-    return ConnectorHost(args, backend, key).run()
+    return ConnectorHost(args, backend, key, account=account).run()
 
 
 def main() -> int:
     from connectors.compose.backend import ComposeBackend, CompositeBackend
+    from connectors.gmail.account import GmailAccount
     from connectors.gmail.backend import GmailBackend
-    return run_with(CompositeBackend(GmailBackend(), ComposeBackend()))
+    from connectors.gmail.google_http import GoogleClient
+    from core import secrets_store
+
+    key = read_init()
+    args = parse_args()
+    holder: dict = {}
+    account = GmailAccount(GoogleClient(), secrets_store,
+                           lambda event, **f: holder["host"].audit.write(event, **f))
+    host = ConnectorHost(args, CompositeBackend(GmailBackend(account), ComposeBackend()), key,
+                         account=account)
+    holder["host"] = host
+    account.load()
+    return host.run()
 
 
 if __name__ == "__main__":
