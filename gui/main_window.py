@@ -4,7 +4,8 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QFormLayout, QHBoxLayout, QListWidget, QListWidgetItem,
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import (QFormLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QMainWindow, QPushButton, QStackedWidget, QVBoxLayout,
                                QWidget)
 
@@ -84,9 +85,11 @@ class MainWindow(QMainWindow):
     refresh_requested = Signal()
     retry_requested = Signal()
 
-    def __init__(self, tokens: dict, provider_service=None, task_info=None):
+    def __init__(self, tokens: dict, provider_service=None, task_info=None, settings=None,
+                 verify_audit=None):
         super().__init__()
         self.providers_page = None
+        self.settings_page = None
         self.task_page = None
         self.manual_page = None
         self.setWindowTitle("Automato")
@@ -111,6 +114,9 @@ class MainWindow(QMainWindow):
             elif key == "manual" and task_info is not None:
                 from gui.manual_page import ManualPage
                 page = self.manual_page = ManualPage(tokens)
+            elif key == "settings" and settings is not None:
+                from gui.settings_page import SettingsPage
+                page = self.settings_page = SettingsPage(settings, tokens, verify_audit)
             elif key == "providers" and provider_service is not None:
                 from gui.providers_page import ProvidersPage
                 page = self.providers_page = ProvidersPage(provider_service, tokens)
@@ -132,9 +138,22 @@ class MainWindow(QMainWindow):
         v = QVBoxLayout(rail)
         v.setContentsMargins(0, 22, 0, 16)
         v.setSpacing(18)
-        brand = label("Automato", "brand")
-        brand.setContentsMargins(17, 0, 0, 0)
-        v.addWidget(brand)
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(17, 0, 0, 0)
+        brand_row.setSpacing(9)
+        if theme.LOGO.is_file():
+            mark = QLabel()
+            mark.setTextFormat(Qt.PlainText)
+            mark.setAccessibleName("Logotipo de Automato")
+            ratio = self.devicePixelRatioF() or 1.0
+            pm = QPixmap(str(theme.LOGO)).scaled(int(30 * ratio), int(30 * ratio),
+                                                 Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            pm.setDevicePixelRatio(ratio)
+            mark.setPixmap(pm)
+            brand_row.addWidget(mark)
+        brand_row.addWidget(label("Automato", "brand"))
+        brand_row.addStretch(1)
+        v.addLayout(brand_row)
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
         self.nav.setAccessibleName("Secciones")

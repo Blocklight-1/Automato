@@ -39,6 +39,8 @@ class OperationSpec:
     description: str
 
 
+ORIGINS = ("ai", "user")
+
 OPERATIONS: dict[str, OperationSpec] = {
     "gmail.create_draft": OperationSpec(
         name="gmail.create_draft",
@@ -47,7 +49,7 @@ OPERATIONS: dict[str, OperationSpec] = {
             "to": v.Str(min_len=3, max_len=254),
             "subject": v.Str(min_len=1, max_len=200),
             "body": v.Str(min_len=1, max_len=20000, multiline=True),
-        }),
+        }, optional={"origin": v.Str(min_len=2, max_len=4)}),
         description="Crear un borrador en Gmail (no se envía).",
     ),
     # Fase 3, paso 5: abrir el correo ya preparado para que el usuario pulse
@@ -60,7 +62,7 @@ OPERATIONS: dict[str, OperationSpec] = {
             "subject": v.Str(min_len=1, max_len=200),
             "body": v.Str(min_len=1, max_len=20000, multiline=True),
             "via": v.Str(min_len=1, max_len=32),
-        }),
+        }, optional={"origin": v.Str(min_len=2, max_len=4)}),
         description="Abrir el correo preparado para que el usuario lo envíe.",
     ),
 }
@@ -75,7 +77,11 @@ POLICY_SCHEMA = v.Obj(required={
     }),
     "recipients": v.Obj(required={"allowed_domains": _DOMAIN_LIST,
                                   "blocked_domains": _DOMAIN_LIST}),
-    "links": v.Obj(required={"allowed_domains": _DOMAIN_LIST}),
+    # allow_user_links: enlaces https en correos escritos por el usuario.
+    # allow_ai_links: enlaces en correos de la IA, solo a allowed_domains.
+    # Ambos opcionales y apagados por defecto (Ajustes, Fase 3, paso 6).
+    "links": v.Obj(required={"allowed_domains": _DOMAIN_LIST},
+                   optional={"allow_user_links": v.Bool(), "allow_ai_links": v.Bool()}),
     "approval_ttl_seconds": v.Int(min_value=30, max_value=1800),
     "limits": v.Obj(required={
         "max_pending": v.Int(1, 100),
@@ -127,6 +133,21 @@ def write_default_policy(path: Path) -> None:
         path.write_text(json.dumps(policy.data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def set_links(path: Path, *, allow_user_links: bool, allow_ai_links: bool,
+              allowed_domains: list[str]) -> tuple[dict, dict]:
+    """Cambia los ajustes de enlaces en la política del usuario. Devuelve
+    (antes, después). Valida antes de escribir: nunca guarda algo inválido."""
+    current = load_policy(path)
+    data = json.loads(json.dumps(current.data))
+    before = dict(data["links"])
+    domains = sorted({d.strip().lower().rstrip(".") for d in allowed_domains if d.strip()})
+    data["links"] = {"allowed_domains": domains, "allow_user_links": bool(allow_user_links),
+                     "allow_ai_links": bool(allow_ai_links)}
+    parse_policy(json.dumps(data).encode())
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    return before, data["links"]
+
+
 def add_missing_operations(path: Path) -> list[str]:
     """Añade a la política del usuario las operaciones nuevas de esta versión,
     con sus valores predeterminados. No toca las que ya tiene: si el usuario
@@ -170,10 +191,19 @@ def validate_proposal(operation, args, policy: Policy) -> tuple[dict, list[str]]
             raise v.ValidationError("recipient_not_allowed", "$.args.to")
         if not normalized["subject"].strip() or not normalized["body"].strip():
             raise v.ValidationError("empty_text")
-        allowed_links = policy.data["links"]["allowed_domains"]
+        # Origen: lo fija SIEMPRE el Bridge ("user" o "ai"); si falta, se aplica
+        # la regla más estricta (la de la IA).
+        origin = normalized.get("origin", "ai")
+        if origin not in ORIGINS:
+            raise v.ValidationError("bad_origin", "$.args.origin")
+        links = policy.data["links"]
+        any_https = origin == "user" and links.get("allow_user_links", False)
+        allowed_links = links["allowed_domains"] if (
+            origin == "ai" and links.get("allow_ai_links", False)) else []
         for fld in ("subject", "body"):
             v.check_no_code(normalized[fld], f"$.args.{fld}")
-            v.check_links(normalized[fld], allowed_links, f"$.args.{fld}")
+            v.check_links(normalized[fld], allowed_links, f"$.args.{fld}",
+                          allow_any_https=any_https)
         warnings = v.content_warnings(normalized["subject"] + "\n" + normalized["body"])
         if operation == "mail.open_compose":
             if normalized["via"] not in compose_links.VIAS:

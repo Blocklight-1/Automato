@@ -22,8 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import argparse  # noqa: E402
 
-from core import paths, secrets_store  # noqa: E402
-from core.audit_log import KEY_NAME, verify_file  # noqa: E402
+from core import paths  # noqa: E402
 
 
 GATEWAY_STATUS = {
@@ -147,24 +146,18 @@ def run_task(text: str) -> int:
 
 
 def verify_audit() -> int:
-    key = secrets_store.get(KEY_NAME)
-    if key is None:
+    from core.audit_check import verify_all
+    rows = verify_all(paths.production_data())
+    if rows is None:
         print("No hay clave de auditoría: todavía no se ha ejecutado Automato.")
         return 1
-    ok = True
-    for chain in ("supervisor", "bridge", "connector", "gateway", "config"):
-        path = paths.production_data().audit_dir / f"{chain}.jsonl"
-        raw = secrets_store.get(f"audit-anchor/{KEY_NAME}/{chain}")
-        import json
-        anchor = json.loads(raw) if raw else None
-        if not path.exists():
-            print(f"{chain}: sin registro")
-            continue
-        res = verify_file(path, key, anchor)
-        ok &= res["ok"]
-        print(f"{chain}: {'OK' if res['ok'] else 'FALLO'} ({res['count']} entradas)"
-              + (f" — {res['error']}" if res["error"] else ""))
-    return 0 if ok else 2
+    for r in rows:
+        if r["status"] == "missing":
+            print(f"{r['chain']}: sin registro")
+        else:
+            print(f"{r['chain']}: {'OK' if r['status'] == 'ok' else 'FALLO'} ({r['count']} entradas)"
+                  + (f" — {r['error']}" if r["error"] else ""))
+    return 0 if all(r["status"] != "fail" for r in rows) else 2
 
 
 def main() -> int:

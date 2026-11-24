@@ -153,12 +153,36 @@ class ProposalTests(unittest.TestCase):
     def test_links_allowed_only_https_to_user_domains(self):
         data = json.loads(permissions.DEFAULTS_FILE.read_text(encoding="utf-8"))
         data["links"]["allowed_domains"] = ["example.org"]
+        # Con la lista pero sin el interruptor de la IA: sigue bloqueado.
+        off = permissions.parse_policy(json.dumps(data).encode())
+        self.rejects("link_not_allowed", pol=off, body="https://www.example.org/catalogo")
+        data["links"]["allow_ai_links"] = True
         pol = permissions.parse_policy(json.dumps(data).encode())
         validate_proposal("gmail.create_draft",
                           valid_args(body="Catálogo: https://www.example.org/catalogo"), pol)
         self.rejects("link_scheme_not_allowed", pol=pol, body="http://example.org")
         self.rejects("link_not_allowed", pol=pol, body="https://example.org.evil.com/x")
         self.rejects("link_not_allowed", pol=pol, body="https://example.org@evil.com/x")
+
+    def test_user_links_switch(self):
+        data = json.loads(permissions.DEFAULTS_FILE.read_text(encoding="utf-8"))
+        off = permissions.parse_policy(json.dumps(data).encode())
+        user = dict(valid_args(body="Mira https://www.ejemplo.com/x"), origin="user")
+        with self.assertRaises(v.ValidationError):
+            validate_proposal("gmail.create_draft", user, off)
+        data["links"]["allow_user_links"] = True
+        on = permissions.parse_policy(json.dumps(data).encode())
+        validate_proposal("gmail.create_draft", user, on)            # cualquier https
+        # Solo para el usuario: la IA sigue sin enlaces, y sin origen = IA.
+        for args in (dict(user, origin="ai"), valid_args(body=user["body"])):
+            with self.assertRaises(v.ValidationError):
+                validate_proposal("gmail.create_draft", args, on)
+        for bad in ("http://ejemplo.com", "https://xn--pple-43d.com", "https://аpple.com",
+                    "https://ejemplo.com@evil.com/x", "javascript:alert(1)"):
+            with self.subTest(bad=bad), self.assertRaises(v.ValidationError):
+                validate_proposal("gmail.create_draft", dict(user, body=f"Ver {bad}"), on)
+        with self.assertRaises(v.ValidationError):
+            validate_proposal("gmail.create_draft", dict(user, origin="root"), on)
 
     # --- avisos
     def test_injection_warning(self):

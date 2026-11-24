@@ -36,8 +36,8 @@ class ExplainTests(unittest.TestCase):
 class TaskPageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from PySide6.QtWidgets import QApplication
         qt_loader.load()
+        from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication(["t", "-platform", "offscreen"])
         from gui import theme
         from gui.task_page import TaskPage
@@ -130,8 +130,8 @@ class TaskPageTests(unittest.TestCase):
 @unittest.skipUnless(HAVE_QT, "PySide6 no instalado en gui-libs")
 class ControllerTaskTests(unittest.TestCase):
     def test_submit_and_approve(self):
-        from PySide6.QtWidgets import QApplication
         qt_loader.load()
+        from PySide6.QtWidgets import QApplication
         app = QApplication.instance() or QApplication(["t", "-platform", "offscreen"])
         from gui import app as gapp
         calls = []
@@ -186,8 +186,8 @@ class ControllerTaskTests(unittest.TestCase):
 class ManualPageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from PySide6.QtWidgets import QApplication
         qt_loader.load()
+        from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication(["t", "-platform", "offscreen"])
         from gui import theme
         from gui.manual_page import ManualPage
@@ -234,8 +234,8 @@ class ManualPageTests(unittest.TestCase):
 class DeliveryPageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from PySide6.QtWidgets import QApplication
         qt_loader.load()
+        from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication(["t", "-platform", "offscreen"])
         from gui import theme
         from gui.task_page import TaskPage

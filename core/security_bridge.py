@@ -484,6 +484,11 @@ class Bridge:
         if body["operation"] in permissions.OPERATIONS and                 body["operation"] != "gmail.create_draft":
             reject("operation_not_allowed_for_ai")
             return
+        # El origen lo pone el Bridge: la IA no puede declararse "user".
+        if "origin" in body["args"]:
+            reject("origin_not_allowed")
+            return
+        body = {**body, "args": {**body["args"], "origin": "ai"}}
         task["proposals"] += 1
         if task["proposals"] > self.policy.limits["max_proposals_per_task"]:
             reject("too_many_proposals")
@@ -646,9 +651,11 @@ class Bridge:
             return reject("too_many_pending")
         if body["operation"] != "gmail.create_draft":
             return reject("unknown_operation")
+        if "origin" in body["args"]:
+            return reject("origin_not_allowed")
         try:
             canonical, warnings = permissions.validate_proposal(
-                body["operation"], body["args"], self.policy)
+                body["operation"], {**body["args"], "origin": "user"}, self.policy)
             canonical, warnings = self._apply_delivery(canonical, warnings, delivery)
         except v.ValidationError as e:
             return reject(e.code, e.path)

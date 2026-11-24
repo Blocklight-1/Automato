@@ -197,12 +197,23 @@ def link_host(url: str) -> str:
     return (m.group(1) if m else "").lower().rstrip(".")
 
 
-def check_links(text: str, allowed_domains: list[str], path: str) -> None:
+def check_links(text: str, allowed_domains: list[str], path: str, *,
+                allow_any_https: bool = False) -> None:
     """Política por defecto: ningún enlace. Solo se admiten https:// a dominios
-    que el USUARIO haya permitido expresamente en la política."""
+    que el USUARIO haya permitido expresamente en la política.
+
+    allow_any_https (solo para correos escritos por el propio usuario, si lo
+    activa en Ajustes): cualquier https:// con un nombre de servidor ASCII
+    normal (sin punycode "xn--" ni caracteres de otros alfabetos, que pueden
+    imitar a otro dominio)."""
     for url in find_links(text):
         if not url.lower().startswith("https://"):
             raise ValidationError("link_scheme_not_allowed", path)
+        if allow_any_https:
+            host = link_host(url)
+            if not host or not host.isascii() or "xn--" in host or "@" in url.split("/")[2]:
+                raise ValidationError("link_not_allowed", path)
+            continue
         if not allowed_domains or not domain_matches(link_host(url), allowed_domains):
             raise ValidationError("link_not_allowed", path)
 

@@ -216,17 +216,27 @@ def build(argv: list[str], starter=None, provider_service=None):
     qt_loader.load()
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
-    from gui import settings, theme
+    from gui import theme
     from gui.main_window import MainWindow
+    from gui.settings import Settings
 
     app = QApplication.instance() or QApplication(argv)
     qt_loader.lock_plugin_paths()
+    if theme.LOGO.is_file():
+        from PySide6.QtGui import QIcon
+        app.setWindowIcon(QIcon(str(theme.LOGO)))
     app.setApplicationName("Automato")
     tokens = theme.apply(app)
     if provider_service is None:
         from gui.providers_service import ProviderService
         provider_service = ProviderService()
-    win = MainWindow(tokens, provider_service, task_info=lambda: task_info(provider_service))
+    settings = Settings(provider_service.data, provider_service.audit_key)
+
+    def verify_audit():
+        from core.audit_check import verify_all
+        return verify_all(provider_service.data)
+    win = MainWindow(tokens, provider_service, task_info=lambda: task_info(provider_service),
+                     settings=settings, verify_audit=verify_audit)
     ctl = _make_controller()(starter)
     ctl.started.connect(win.show_status)
     ctl.status.connect(win.show_status)
@@ -254,6 +264,8 @@ def build(argv: list[str], starter=None, provider_service=None):
         ctl.restart()
     if win.providers_page is not None:
         win.providers_page.changed.connect(on_config_changed)
+    if win.settings_page is not None:
+        win.settings_page.links_changed.connect(on_config_changed)
     if win.task_page is not None:
         tp = win.task_page
         tp.submit.connect(lambda text: ctl.submit_task(
@@ -284,6 +296,12 @@ def run(argv: list[str]) -> int:
     if mutex is None:
         message_box("Automato ya está abierto.", MB_ICONINFO)
         return 0
+    # Identidad propia en la barra de tareas (si no, Windows agrupa la ventana
+    # bajo el icono de Python).
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Automato.Escritorio")
+    except (AttributeError, OSError):
+        pass
     from gui.qt_loader import QtUnavailable
     try:
         app, win, ctl = build(argv)

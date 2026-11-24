@@ -210,8 +210,11 @@ def current_user_sid() -> str:
 # ---------------------------------------------------------------- ACL (icacls)
 
 def _icacls(*args: str) -> None:
+    # CREATE_NO_WINDOW: desde la interfaz (pythonw, sin consola) cada llamada
+    # abriría una ventana de consola visible.
     res = subprocess.run(["icacls", *args], capture_output=True, text=True,
-                         encoding="mbcs", errors="replace", timeout=120)
+                         encoding="mbcs", errors="replace", timeout=120,
+                         stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
     if res.returncode != 0:
         raise WinSecError(res.returncode, f"icacls falló: {res.stdout.strip()} {res.stderr.strip()}")
 

@@ -277,6 +277,10 @@ class TaskPage(QWidget):
         self.a_to = label("", wrap=True)
         cv.addWidget(self.a_to)
         cv.addSpacing(6)
+        cv.addWidget(label("Lo escribió", "key"))
+        self.a_origin = label("")
+        cv.addWidget(self.a_origin)
+        cv.addSpacing(6)
         cv.addWidget(label("Huella del contenido", "key"))
         self.a_sha = label("")
         cv.addWidget(self.a_sha)
@@ -378,6 +382,7 @@ class TaskPage(QWidget):
         self.approve_text = ("Aprobar y abrir" if p["operation"] == "mail.open_compose"
                              else "Aprobar borrador")
         self.a_to.setText(args["to"])
+        self.a_origin.setText("Tú" if args.get("origin") == "user" else "La IA")
         self.a_sha.setText(p["sha256"][:16])
         self.approve_btn.setEnabled(False)
         self.reject_btn.setEnabled(True)

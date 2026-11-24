@@ -7,6 +7,12 @@ Sin fuentes ni recursos externos.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
+# El tomate dorado es el único elemento cálido de la interfaz: todo lo demás
+# es tinta azul fría. Aparece solo como icono de la ventana y en el raíl.
+LOGO = Path(__file__).resolve().parent / "assets" / "automato.png"
+
 TOKENS = {
     "light": {
         "bg": "#EEF1F4", "rail": "#E3E8ED", "surface": "#FFFFFF", "line": "#C9D1DA",
@@ -140,6 +146,9 @@ def apply(app, scheme: str | None = None) -> dict:
         QPalette.Highlight: t["accent"], QPalette.HighlightedText: t["on_accent"],
         QPalette.ToolTipBase: t["surface"], QPalette.ToolTipText: t["ink"],
         QPalette.PlaceholderText: t["muted"], QPalette.Link: t["accent"],
+        # Bordes de casillas y botones de opción (Fusion): visibles en ambos temas.
+        QPalette.Light: t["line"], QPalette.Midlight: t["line"], QPalette.Mid: t["muted"],
+        QPalette.Dark: t["muted"], QPalette.Shadow: t["bg"],
     }
     for role, color in roles.items():
         pal.setColor(role, QColor(color))
