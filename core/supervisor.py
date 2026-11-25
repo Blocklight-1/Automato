@@ -232,6 +232,10 @@ class Supervisor:
             sending = permissions.load_policy(self.data.policy_file).sending
         except Exception as e:  # noqa: BLE001 - política ilegible: nada automático
             self.audit.write("auto_send_skipped", code=type(e).__name__)
+            with self._cond:
+                self.history.append(("auto_send_held", {"proposal_id": p.get("proposal_id"),
+                                                        "code": "auto_send_skipped"}))
+                self._cond.notify_all()
             return
         if sending["mode"] not in ("auto_manual", "auto_all"):
             return

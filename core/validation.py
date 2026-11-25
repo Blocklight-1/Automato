@@ -279,6 +279,30 @@ def _script_of(ch: str) -> str | None:
 _PLACEHOLDER = re.compile(r"\[[^\[\]\n]{2,60}\]")
 
 
+PROFILE_MAX = 80
+
+
+def validate_profile_value(value: object, path: str = "$.profile") -> str:
+    """Valida un dato del perfil del usuario (nombre, empresa, cargo) que puede
+    acabar dentro de un correo al rellenar los marcadores (Fase 4, paso 4a).
+
+    Una línea, de 1 a 80 caracteres, sin invisibles, sin código, sin enlaces y
+    sin corchetes (para que no pueda fabricar ni anidar marcadores). Devuelve
+    el valor normalizado.
+    """
+    if type(value) is not str:
+        raise ValidationError("expected_string", path)
+    value = normalize_text(value).strip()
+    if not 1 <= len(value) <= PROFILE_MAX:
+        raise ValidationError("bad_length", path)
+    check_text_chars(value, multiline=False, path=path)
+    if "[" in value or "]" in value:
+        raise ValidationError("brackets_not_allowed", path)
+    check_no_code(value, path)
+    check_links(value, [], path)
+    return value
+
+
 def content_warnings(text: str) -> list[str]:
     """Señales que NO bloquean pero se muestran al usuario al aprobar."""
     warnings = []

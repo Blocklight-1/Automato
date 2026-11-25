@@ -13,14 +13,28 @@ navegador; enlaces apagados en los dos interruptores; Avanzado oculto.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 
 from core import paths, permissions
+from core import validation as v
 from core.audit_log import AuditLog
 
 DEFAULT_DELIVERY = "gmail_web"
-DELIVERIES = ("gmail_web", "outlook_web", "mailto")   # "gmail_draft" llegará en la Fase 4
+# "gmail_draft" (Fase 4): por la API de Gmail; solo tiene sentido con la cuenta
+# conectada. La interfaz lo deshabilita si no lo está (paso 4c).
+PROFILE_ERRORS = {
+    "bad_length": "Cada dato debe tener entre 1 y 80 caracteres.",
+    "newline_not_allowed": "Escribe cada dato en una sola línea.",
+    "forbidden_char": "El dato contiene caracteres no permitidos.",
+    "link_scheme_not_allowed": "Los datos no pueden llevar enlaces.",
+    "brackets_not_allowed": "Los datos no pueden llevar corchetes [ ].",
+    "invisible_char": "El dato contiene caracteres invisibles.",
+    "link_not_allowed": "Los datos no pueden llevar enlaces.",
+}
+
+DELIVERIES = ("gmail_web", "outlook_web", "mailto", "gmail_draft")
 DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}")
 DEFAULTS = {"delivery": DEFAULT_DELIVERY, "show_advanced": False}
 
@@ -109,4 +123,50 @@ class Settings:
         kwargs = {"key_name": self.audit_key} if self.audit_key else {}
         audit = AuditLog.open(self.data.audit_dir / "config.jsonl", "config", **kwargs)
         audit.write("policy_links_changed", before=norm_before, after=after)
+        return True
+
+    # ------------------------------------------------------------ envío (paso 4a)
+    def _audit(self):
+        kwargs = {"key_name": self.audit_key} if self.audit_key else {}
+        return AuditLog.open(self.data.audit_dir / "config.jsonl", "config", **kwargs)
+
+    def _policy_file(self):
+        policy_file = self.data.policy_file
+        if not policy_file.exists():
+            permissions.write_default_policy(policy_file)
+        return policy_file
+
+    def sending(self) -> dict:
+        return permissions.load_policy(self._policy_file()).sending
+
+    def set_sending(self, **changes) -> bool:
+        """Modo, límites, margen para deshacer o pausa. Se aplica en el siguiente
+        correo, sin reiniciar. Devuelve True si cambió algo."""
+        try:
+            before, after = permissions.set_sending(self._policy_file(), **changes)
+        except v.ValidationError as e:
+            raise SettingsError(f"Valor no válido ({e.code}).") from None
+        if before == after:
+            return False
+        self._audit().write("policy_sending_changed", before=before, after=after)
+        return True
+
+    # ------------------------------------------------------------ tus datos (paso 4a)
+    def profile(self) -> dict:
+        return permissions.load_policy(self._policy_file()).profile
+
+    def set_profile(self, **changes) -> bool:
+        """Nombre, empresa, cargo y si se rellenan los marcadores de la IA.
+        La auditoría guarda qué cambió, su longitud y un hash; NUNCA el valor."""
+        try:
+            before, after = permissions.set_profile(self._policy_file(), **changes)
+        except v.ValidationError as e:
+            raise SettingsError(PROFILE_ERRORS.get(e.code, f"Dato no válido ({e.code}).")) \
+                from None
+        changed = {k: {"chars": len(after[k]) if isinstance(after[k], str) else None,
+                       "sha256": hashlib.sha256(str(after[k]).encode()).hexdigest()}
+                   for k in after if after[k] != before[k]}
+        if not changed:
+            return False
+        self._audit().write("policy_profile_changed", changed=changed)
         return True

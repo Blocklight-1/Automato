@@ -88,6 +88,7 @@ class MainWindow(QMainWindow):
     def __init__(self, tokens: dict, provider_service=None, task_info=None, settings=None,
                  verify_audit=None):
         super().__init__()
+        self._settings = settings
         self.providers_page = None
         self.settings_page = None
         self.task_page = None
@@ -126,7 +127,10 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(page)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         self.nav.currentRowChanged.connect(self._on_page)
+        if self.settings_page is not None:
+            self.settings_page.sending_changed.connect(self.refresh_sending)
         self.nav.setCurrentRow(0)
+        self.refresh_sending()
         self.apply_tokens(tokens)
         self.show_starting()
 
@@ -211,7 +215,18 @@ class MainWindow(QMainWindow):
         form.addRow(label("Reglas de seguridad", "key"), self.f_policy)
         form.addRow(label("Última comprobación", "key"), self.f_checked)
         v.addLayout(form)
-        v.addSpacing(12)
+        v.addSpacing(8)
+        srow = QHBoxLayout()
+        self.send_line = label("", "muted", wrap=True)
+        self.send_line.setMaximumWidth(520)
+        self.send_pause_btn = QPushButton("Pausar envíos automáticos")
+        self.send_pause_btn.setProperty("variant", "quiet")
+        self.send_pause_btn.clicked.connect(self._toggle_pause)
+        srow.addWidget(self.send_line)
+        srow.addWidget(self.send_pause_btn)
+        srow.addStretch(1)
+        v.addLayout(srow)
+        v.addSpacing(8)
         row = QHBoxLayout()
         self.check_btn = QPushButton("Comprobar ahora")
         self.failed = False
@@ -223,7 +238,47 @@ class MainWindow(QMainWindow):
         v.addStretch(1)
         return page
 
+    def refresh_sending(self) -> None:
+        """Línea de envío de Inicio: modo y pausa, leídos de la política."""
+        from connectors.gmail.cli import MODE_TEXT
+        if self._settings is None:
+            self.send_line.setText("")
+            self.send_pause_btn.hide()
+            return
+        try:
+            s = self._settings.sending()
+        except Exception:  # noqa: BLE001 - política ilegible: se avisa en Ajustes
+            self.send_line.setText("Envío: no se pudo leer la política de seguridad.")
+            self.send_pause_btn.hide()
+            return
+        text = "Envío: " + MODE_TEXT[s["mode"]].split(" — ")[0]
+        if s["paused"]:
+            text += ". En pausa: no se enviará nada automáticamente."
+        self.send_line.setText(text)
+        self.send_line.setProperty("role", "warn" if s["paused"] else "muted")
+        self.send_line.style().unpolish(self.send_line)
+        self.send_line.style().polish(self.send_line)
+        self.send_pause_btn.setText("Reanudar envíos automáticos" if s["paused"]
+                                    else "Pausar envíos automáticos")
+        self.send_pause_btn.setVisible(s["paused"] or s["mode"] in ("auto_manual", "auto_all"))
+
+    def _toggle_pause(self) -> None:
+        try:
+            paused = self._settings.sending()["paused"]
+            self._settings.set_sending(paused=not paused)
+        except Exception as e:  # noqa: BLE001 - SettingsError u otro: se muestra en la línea
+            self.send_line.setText(f"No se pudo cambiar la pausa: {e}")
+            return
+        self.refresh_sending()
+        if self.settings_page is not None:
+            self.settings_page.refresh_sending()
+
     def _on_page(self, row: int) -> None:
+        w = self.stack.widget(row)
+        if w is self.pages.get("home"):
+            self.refresh_sending()
+        if self.settings_page is not None and w is self.settings_page:
+            self.settings_page.request_gmail_status()
         # Al entrar en "Pedir a la IA", refrescar qué proveedor redacta.
         if self.task_page is not None and self.stack.widget(row) is self.task_page                 and self.task_page.stack.currentIndex() == 0:
             self.task_page.refresh_info()

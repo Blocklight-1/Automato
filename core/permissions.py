@@ -53,6 +53,11 @@ SEND_MODES = ("draft", "approve_send", "auto_manual", "auto_all")
 SENDING_DEFAULTS = {"mode": "draft", "max_per_hour": 10, "max_per_day": 50,
                     "undo_seconds": 30, "paused": False}
 
+# Datos del usuario para rellenar los marcadores de la IA (paso 4a). Opcionales
+# y desactivados por defecto. Una cadena vacía = sin dato (no se rellena).
+PROFILE_FIELDS = ("name", "company", "role")
+PROFILE_DEFAULTS = {"fill_placeholders": False, "name": "", "company": "", "role": ""}
+
 OPERATIONS: dict[str, OperationSpec] = {
     "gmail.create_draft": OperationSpec(
         name="gmail.create_draft",
@@ -121,6 +126,13 @@ POLICY_SCHEMA = v.Obj(required={
         "undo_seconds": v.Int(0, 120),
         "paused": v.Bool(),
     }),
+    # Paso 4a. Opcional: si falta, PROFILE_DEFAULTS.
+    "profile": v.Obj(required={
+        "fill_placeholders": v.Bool(),
+        "name": v.Str(min_len=0, max_len=200),
+        "company": v.Str(min_len=0, max_len=200),
+        "role": v.Str(min_len=0, max_len=200),
+    }),
 })
 
 
@@ -149,6 +161,10 @@ class Policy:
     def sending(self) -> dict:
         return {**SENDING_DEFAULTS, **self.data.get("sending", {})}
 
+    @property
+    def profile(self) -> dict:
+        return {**PROFILE_DEFAULTS, **self.data.get("profile", {})}
+
 
 def parse_policy(raw: bytes) -> Policy:
     if len(raw) > MAX_POLICY_BYTES:
@@ -157,6 +173,10 @@ def parse_policy(raw: bytes) -> Policy:
     v.check(POLICY_SCHEMA, data, "$policy")
     if "sending" in data and data["sending"]["mode"] not in SEND_MODES:
         raise v.ValidationError("bad_send_mode", "$policy.sending.mode")
+    for field in PROFILE_FIELDS:
+        value = data.get("profile", {}).get(field, "")
+        if value and v.validate_profile_value(value, f"$policy.profile.{field}") != value:
+            raise v.ValidationError("not_normalized", f"$policy.profile.{field}")
     return Policy(data=data, sha256=hashlib.sha256(canonical_dumps(data)).hexdigest())
 
 
@@ -201,6 +221,29 @@ def set_sending(path: Path, **changes) -> tuple[dict, dict]:
     if after["mode"] not in SEND_MODES:
         raise v.ValidationError("bad_send_mode")
     data["sending"] = after
+    parse_policy(json.dumps(data).encode())
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    return before, after
+
+
+def set_profile(path: Path, **changes) -> tuple[dict, dict]:
+    """Cambia los datos del perfil. Devuelve (antes, después). Los valores se
+    validan y normalizan; "" borra un dato. Nunca guarda algo inválido."""
+    current = load_policy(path)
+    data = json.loads(json.dumps(current.data))
+    before = current.profile
+    after = {**before}
+    for k, val in changes.items():
+        if k == "fill_placeholders":
+            if type(val) is not bool:
+                raise v.ValidationError("expected_bool", "$.profile.fill_placeholders")
+            after[k] = val
+        elif k in PROFILE_FIELDS:
+            after[k] = "" if val in ("", None) or (isinstance(val, str) and not val.strip()) \
+                else v.validate_profile_value(val, f"$.profile.{k}")
+        else:
+            raise v.ValidationError("unknown_profile_option")
+    data["profile"] = after
     parse_policy(json.dumps(data).encode())
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     return before, after

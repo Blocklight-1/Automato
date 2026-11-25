@@ -6,15 +6,22 @@ frase que dice qué controla, y debajo sus controles. Un único botón principal
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import threading
 
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLineEdit,
-                               QPushButton, QRadioButton, QScrollArea, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QFrame,
+                               QHBoxLayout, QLineEdit, QPushButton, QRadioButton, QScrollArea,
+                               QSpinBox, QVBoxLayout, QWidget)
 
+from connectors.gmail import oauth
+from connectors.gmail.cli import (AUTO_ALL_DISCLAIMER, AUTO_MANUAL_NOTE, CODE_TEXT, MODE_TEXT,
+                                  STATE_TEXT, TIPS)
 from core import paths
+from core.permissions import SEND_MODES
+from gui.providers_page import ask
 from gui.settings import Settings, SettingsError
 from gui.widgets import label
 
@@ -29,7 +36,81 @@ VIA_OPTIONS = (
     ("mailto", "Tu programa de correo",
      "Outlook, Thunderbird o el que tengas como predeterminado en Windows. Usa el "
      "estándar mailto."),
+    ("gmail_draft", "Borrador en Gmail (con tu cuenta conectada)",
+     "Automato usa tu cuenta para dejar el correo en Borradores o enviarlo, según lo que "
+     "elijas en «Qué pasa al aprobar»."),
 )
+DRAFT_DISABLED_NOTE = "Conecta tu cuenta arriba."
+
+# Enlaces de la guía: CONSTANTES. Es lo único que Automato abre desde Ajustes.
+GOOGLE_CLOUD_URL = "https://console.cloud.google.com/auth/overview/personal"
+GOOGLE_API_URL = "https://console.cloud.google.com/apis/enableflow;apiid=gmail.googleapis.com"
+GOOGLE_SCOPE = "https://www.googleapis.com/auth/gmail.compose"
+GOOGLE_PERMISSIONS_URL = "https://myaccount.google.com/permissions"
+OPENABLE_URLS = (GOOGLE_CLOUD_URL, GOOGLE_PERMISSIONS_URL)
+
+GUIDE_STEPS = (
+    f"Entra en {GOOGLE_CLOUD_URL} con tu cuenta y crea el proyecto en Personal mode.",
+    "Crea un cliente de tipo «Aplicación de escritorio». Copia el ID y descarga el JSON: "
+    "el secreto solo se muestra una vez.",
+    f"Habilita la API de Gmail: {GOOGLE_API_URL}",
+    f"En «Acceso a los datos», añade el permiso {GOOGLE_SCOPE}",
+    "Vuelve aquí, pega el ID y el secreto y pulsa «Conectar con Google».",
+)
+CLIPBOARD_NOTE = ("El historial del portapapeles de Windows (Win+V) no se puede vaciar "
+                  "desde Automato.")
+SAVED = "Guardado. Se aplica en el siguiente correo."
+LIMITS_NOTE = "Un error podría enviar muchos correos antes de que lo veas."
+AUTO_ALL_LINE = "Modo sin aprobación activo: se envía sin que lo revises."
+
+
+def _cap(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _role(lab, role: str) -> None:
+    lab.setProperty("role", role)
+    lab.style().unpolish(lab)
+    lab.style().polish(lab)
+
+
+def _default_open(url: str) -> None:
+    os.startfile(url)   # noqa: S606 - solo recibe las URL constantes de arriba
+
+
+class AutoAllDialog(QDialog):
+    """Aviso completo del modo sin aprobación. Cancelar es el botón por defecto
+    y "Activar" no se habilita hasta marcar la casilla."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Envío sin aprobación")
+        self.setModal(True)
+        head, _, rest = AUTO_ALL_DISCLAIMER.partition("\n")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(22, 20, 22, 18)
+        v.setSpacing(10)
+        v.addWidget(label(head.replace("⚠", "").strip(), "h2"))
+        body = label(rest.replace("\n", " "), wrap=True)
+        body.setMinimumWidth(440)
+        v.addWidget(body)
+        self.checkbox = QCheckBox("Entiendo que se enviarán correos que no habré revisado")
+        v.addWidget(self.checkbox)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.cancel_btn = QPushButton("Cancelar")
+        self.cancel_btn.setProperty("variant", "quiet")
+        self.ok_btn = QPushButton("Activar envío sin aprobación")
+        self.ok_btn.setProperty("variant", "danger")
+        self.ok_btn.setEnabled(False)
+        row.addWidget(self.cancel_btn)
+        row.addWidget(self.ok_btn)
+        v.addLayout(row)
+        self.cancel_btn.setDefault(True)
+        self.ok_btn.setAutoDefault(False)
+        self.checkbox.toggled.connect(self.ok_btn.setEnabled)
+        self.cancel_btn.clicked.connect(self.reject)
+        self.ok_btn.clicked.connect(self.accept)
 
 CHAIN_NAMES = {"supervisor": "Supervisor", "bridge": "Revisión", "connector": "Conector",
                "gateway": "Salida a internet", "config": "Configuración"}
@@ -77,12 +158,23 @@ class _Scroll(QScrollArea):
 
 class SettingsPage(QWidget):
     links_changed = Signal(str)      # la app reinicia los procesos
+    sending_changed = Signal()       # modo, límites o pausa (sin reiniciar)
+    # Cuenta de Gmail: la app los conecta con el controlador (hilo propio).
+    gmail_status_requested = Signal()
+    gmail_connect_requested = Signal(str, str)     # ID de cliente, secreto
+    gmail_cancel_requested = Signal()
+    gmail_disconnect_requested = Signal()
 
-    def __init__(self, settings: Settings, tokens: dict, verify=None, open_terminal=None):
+    def __init__(self, settings: Settings, tokens: dict, verify=None, open_terminal=None,
+                 open_url=None):
         super().__init__()
         self.settings = settings
         self.verify = verify            # función que devuelve las filas de auditoría
         self.open_terminal = open_terminal or self._open_terminal
+        self.open_url = open_url or _default_open
+        self._ask = ask                 # las pruebas lo sustituyen
+        self._gmail_info: dict | None = None   # última respuesta del conector
+        self._gmail_op: str | None = None      # checking | connecting | disconnecting
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         scroll = self.scroll = _Scroll()
@@ -108,7 +200,10 @@ class SettingsPage(QWidget):
         self.error = label("", "banner", wrap=True)
         self.error.hide()
         self.v.addWidget(self.error)
+        self._build_gmail()
         self._build_delivery()
+        self._build_sending()
+        self._build_profile()
         self._build_links()
         self._build_attachments()
         self._build_audit()
@@ -117,6 +212,7 @@ class SettingsPage(QWidget):
         self.audit_signals = _AuditSignals()
         self.audit_signals.done.connect(self._show_audit)
         self.reload()
+        self._render_gmail()
 
     # ------------------------------------------------------------ montaje
     def _section(self, title: str, text: str) -> None:
@@ -131,6 +227,7 @@ class SettingsPage(QWidget):
         n = label(note, "note", wrap=True)
         n.setContentsMargins(28, 0, 0, 4)
         self.v.addWidget(n)
+        return n
 
     def _build_delivery(self) -> None:
         self._section("Dónde se abre el correo aprobado",
@@ -143,8 +240,193 @@ class SettingsPage(QWidget):
             r.setProperty("via", key)
             self.via_group.addButton(r)
             self.via_buttons[key] = r
-            self._option(r, note)
+            n = self._option(r, note)
+            if key == "gmail_draft":
+                self.draft_note, self.draft_note_text = n, note
         self.via_group.buttonClicked.connect(self._save_via)
+
+    def _build_gmail(self) -> None:
+        self._section("Cuenta de Gmail",
+                      "Opcional. Con la cuenta conectada, Automato puede dejar el correo en "
+                      "Borradores o enviarlo.")
+        self.gmail_line = label("Comprobando…", "h3", wrap=True)
+        self.v.addWidget(self.gmail_line)
+        self.gmail_error = label("", "banner", wrap=True)
+        self.gmail_error.hide()
+        self.v.addWidget(self.gmail_error)
+        # Formulario (sin conectar o con el permiso invalidado)
+        self.gmail_form = QWidget()
+        f = QVBoxLayout(self.gmail_form)
+        f.setContentsMargins(0, 4, 0, 0)
+        f.setSpacing(6)
+        f.addWidget(label("ID de cliente", "key"))
+        self.client_id = QLineEdit()
+        self.client_id.setPlaceholderText("123456-abc.apps.googleusercontent.com")
+        self.client_id.setAccessibleName("ID de cliente de Google")
+        f.addWidget(self.client_id)
+        f.addWidget(label("Secreto del cliente", "key"))
+        self.secret = QLineEdit()
+        self.secret.setEchoMode(QLineEdit.Password)
+        self.secret.setAccessibleName("Secreto del cliente de Google")
+        f.addWidget(self.secret)
+        prow = QHBoxLayout()
+        self.paste_btn = QPushButton("Pegar y vaciar el portapapeles")
+        self.paste_btn.setProperty("variant", "quiet")
+        self.paste_btn.clicked.connect(self._paste_secret)
+        prow.addWidget(self.paste_btn)
+        prow.addStretch(1)
+        f.addLayout(prow)
+        f.addWidget(label(CLIPBOARD_NOTE, "note", wrap=True))
+        self.v.addWidget(self.gmail_form)
+        brow = QHBoxLayout()
+        brow.setContentsMargins(0, 8, 0, 0)
+        self.connect_btn = QPushButton("Conectar con Google")
+        self.connect_btn.clicked.connect(self._connect_gmail)
+        self.cancel_btn = QPushButton("Cancelar conexión")
+        self.cancel_btn.setProperty("variant", "quiet")
+        self.cancel_btn.clicked.connect(lambda: self.gmail_cancel_requested.emit())
+        self.disconnect_btn = QPushButton("Desconectar")
+        self.disconnect_btn.setProperty("variant", "danger")
+        self.disconnect_btn.clicked.connect(self._disconnect_gmail)
+        self.recheck_btn = QPushButton("Volver a comprobar")
+        self.recheck_btn.setProperty("variant", "quiet")
+        self.recheck_btn.clicked.connect(self.request_gmail_status)
+        for b in (self.connect_btn, self.cancel_btn, self.disconnect_btn, self.recheck_btn):
+            brow.addWidget(b)
+        brow.addStretch(1)
+        self.v.addLayout(brow)
+        # Guía plegable
+        self.v.addSpacing(8)
+        self.guide_toggle = QPushButton()
+        self.guide_toggle.setProperty("variant", "quiet")
+        self.guide_toggle.setCheckable(True)
+        self.guide_toggle.toggled.connect(self._toggle_guide)
+        grow = QHBoxLayout()
+        grow.addWidget(self.guide_toggle)
+        grow.addStretch(1)
+        self.v.addLayout(grow)
+        self.guide = QWidget()
+        g = QVBoxLayout(self.guide)
+        g.setContentsMargins(28, 4, 0, 0)
+        g.setSpacing(6)
+        for i, step in enumerate(GUIDE_STEPS, 1):    # es una secuencia real: numerada
+            g.addWidget(label(f"{i}. {step}", wrap=True))
+        g.addWidget(label("Personal mode funciona solo con tu cuenta y no necesita "
+                          "verificación de Google.", "muted", wrap=True))
+        orow = QHBoxLayout()
+        self.open_cloud_btn = QPushButton("Abrir Google Cloud")
+        self.open_cloud_btn.setProperty("variant", "quiet")
+        self.open_cloud_btn.clicked.connect(lambda: self._open(GOOGLE_CLOUD_URL))
+        self.open_perms_btn = QPushButton("Abrir los permisos de mi cuenta de Google")
+        self.open_perms_btn.setProperty("variant", "quiet")
+        self.open_perms_btn.clicked.connect(lambda: self._open(GOOGLE_PERMISSIONS_URL))
+        orow.addWidget(self.open_cloud_btn)
+        orow.addWidget(self.open_perms_btn)
+        orow.addStretch(1)
+        g.addLayout(orow)
+        self.v.addWidget(self.guide)
+        self._toggle_guide(False)
+
+    def _build_sending(self) -> None:
+        self._section("Qué pasa al aprobar",
+                      "Solo se aplica con la vía «Borrador en Gmail». Los cambios valen "
+                      "desde el siguiente correo, sin reiniciar.")
+        self.sending_box = QWidget()
+        sv = QVBoxLayout(self.sending_box)
+        sv.setContentsMargins(0, 0, 0, 0)
+        sv.setSpacing(4)
+        self.mode_group = QButtonGroup(self)
+        self.mode_buttons = {}
+        for mode in SEND_MODES:
+            r = QRadioButton(_cap(MODE_TEXT[mode]))
+            r.setProperty("mode", mode)
+            self.mode_group.addButton(r)
+            self.mode_buttons[mode] = r
+            sv.addWidget(r)
+            if mode == "draft":
+                n = label("Recomendado: tú revisas y envías.", "note", wrap=True)
+                n.setContentsMargins(28, 0, 0, 4)
+                sv.addWidget(n)
+        self.mode_group.buttonClicked.connect(self._save_mode)
+        self.auto_all_line = label(AUTO_ALL_LINE, "warn", wrap=True)
+        self.auto_all_line.hide()
+        sv.addWidget(self.auto_all_line)
+        self.auto_manual_note = label(AUTO_MANUAL_NOTE, "note", wrap=True)
+        self.auto_manual_note.hide()
+        sv.addWidget(self.auto_manual_note)
+        sv.addSpacing(8)
+        sv.addWidget(label("Límites", "h3"))
+        lrow = QHBoxLayout()
+        self.max_hour = self._spin(1000)
+        self.max_day = self._spin(10000)
+        self.undo = QSpinBox()
+        self.undo.setRange(0, 120)
+        self.undo.setKeyboardTracking(False)
+        self.max_hour.setAccessibleName("Límite por hora")
+        self.max_day.setAccessibleName("Límite por día")
+        self.undo.setAccessibleName("Margen para deshacer en segundos")
+        for text, w in (("Por hora", self.max_hour), ("Por día", self.max_day),
+                        ("Margen para deshacer (s)", self.undo)):
+            lrow.addWidget(label(text, "key"))
+            lrow.addWidget(w)
+            lrow.addSpacing(10)
+        lrow.addStretch(1)
+        sv.addLayout(lrow)
+        self.max_hour.valueChanged.connect(lambda n: self._save_sending(max_per_hour=n))
+        self.max_day.valueChanged.connect(lambda n: self._save_sending(max_per_day=n))
+        self.undo.valueChanged.connect(lambda n: self._save_sending(undo_seconds=n))
+        self.limits_note = label(LIMITS_NOTE, "warn", wrap=True)
+        self.limits_note.hide()
+        sv.addWidget(self.limits_note)
+        sv.addWidget(label(TIPS, "muted", wrap=True))
+        sv.addSpacing(8)
+        prow = QHBoxLayout()
+        self.pause_btn = QPushButton("Pausar envíos automáticos")
+        self.pause_btn.setProperty("variant", "quiet")
+        self.pause_btn.clicked.connect(self._toggle_pause)
+        self.pause_state = label("En pausa", "warn")
+        self.pause_state.hide()
+        prow.addWidget(self.pause_btn)
+        prow.addWidget(self.pause_state)
+        prow.addStretch(1)
+        sv.addLayout(prow)
+        self.v.addWidget(self.sending_box)
+
+    @staticmethod
+    def _spin(top: int) -> QSpinBox:
+        s = QSpinBox()
+        s.setRange(0, top)
+        s.setSpecialValueText("Sin límite")
+        s.setKeyboardTracking(False)
+        return s
+
+    def _build_profile(self) -> None:
+        self._section("Tus datos",
+                      "Para rellenar solos marcadores como [TU NOMBRE] o [EMPRESA] en los "
+                      "correos de la IA.")
+        self.fill_check = QCheckBox("Rellenar [TU NOMBRE], [EMPRESA]… en los correos de la IA")
+        self.v.addWidget(self.fill_check)
+        self.p_fields = {}
+        for key, text in (("name", "Nombre"), ("company", "Empresa"), ("role", "Cargo")):
+            row = QHBoxLayout()
+            row.setContentsMargins(28, 2, 0, 0)
+            e = QLineEdit()
+            e.setMaxLength(80)
+            e.setAccessibleName(text)
+            self.p_fields[key] = e
+            row.addWidget(label(text, "key"))
+            row.addWidget(e, 1)
+            row.addStretch(1)
+            self.v.addLayout(row)
+        self.v.addWidget(label("Solo se usan en los correos que redacta la IA. No se envían "
+                               "a la IA.", "note", wrap=True))
+        self.save_profile_btn = QPushButton("Guardar")
+        self.save_profile_btn.clicked.connect(self._save_profile)
+        r = QHBoxLayout()
+        r.setContentsMargins(0, 8, 0, 0)
+        r.addWidget(self.save_profile_btn)
+        r.addStretch(1)
+        self.v.addLayout(r)
 
     def _build_links(self) -> None:
         self._section("Enlaces en el texto del correo",
@@ -223,6 +505,8 @@ class SettingsPage(QWidget):
     def reload(self) -> None:
         ui = self.settings.ui()
         self.via_buttons[ui["delivery"]].setChecked(True)
+        self.reload_sending()
+        self.reload_profile()
         self.show_adv.blockSignals(True)
         self.show_adv.setChecked(ui["show_advanced"])
         self.show_adv.blockSignals(False)
@@ -252,6 +536,217 @@ class SettingsPage(QWidget):
         # Tras mostrar u ocultar algo, recalcular la altura del contenido.
         QTimer.singleShot(0, self.scroll.relayout)
 
+    # ------------------------------------------------------------ Gmail
+    def request_gmail_status(self) -> None:
+        if self._gmail_op in ("connecting", "disconnecting"):
+            return
+        self._gmail_op = "checking"
+        self._render_gmail()
+        self.gmail_status_requested.emit()
+
+    def on_gmail_state(self, info: dict) -> None:
+        """Respuesta del conector (la llama el controlador)."""
+        self._gmail_info = dict(info)
+        state = info.get("state")
+        self._gmail_op = "connecting" if state == "connecting" else None
+        self._show_gmail_error(info.get("code"))
+        self._render_gmail()
+        # Sin cuenta, la vía "Borrador en Gmail" no sirve: se vuelve a Gmail web.
+        if state in ("disconnected", "reconnect_needed") \
+                and self.settings.delivery() == "gmail_draft":
+            try:
+                self.settings.set_ui(delivery="gmail_web")
+            except SettingsError as e:
+                self.fail(str(e))
+                return
+            self.reload()
+            self.say("Sin cuenta conectada, los correos aprobados se abrirán en Gmail en el "
+                     "navegador.")
+
+    def on_gmail_refused(self, code: str) -> None:
+        """El conector o el Supervisor rechazaron iniciar la conexión."""
+        self._gmail_op = None
+        self._show_gmail_error(code or "internal_error")
+        self._render_gmail()
+
+    def _show_gmail_error(self, code) -> None:
+        if code:
+            self.gmail_error.setText(CODE_TEXT.get(code, f"Error: {code}"))
+            self.gmail_error.show()
+        else:
+            self.gmail_error.hide()
+
+    def _render_gmail(self) -> None:
+        op = self._gmail_op
+        state = (self._gmail_info or {}).get("state")
+        account = (self._gmail_info or {}).get("account")
+        if op == "connecting":
+            text, role = "Conectando… Mira tu navegador (hasta 5 minutos)", "warn"
+        elif op == "disconnecting":
+            text, role = "Desconectando…", "muted"
+        elif op == "checking" or state is None:
+            text, role = "Comprobando…", "muted"
+        elif state == "connected":
+            text, role = (f"Conectada: {account}" if account else "Conectada"), "ok"
+        else:
+            text = _cap(STATE_TEXT.get(state, str(state)))
+            role = "warn" if state in ("reconnect_needed", "unavailable") else "muted"
+        self.gmail_line.setText(text)
+        _role(self.gmail_line, role)
+        idle = op is None
+        show_form = idle and state in ("disconnected", "reconnect_needed")
+        self.gmail_form.setVisible(show_form)
+        self.connect_btn.setVisible(show_form)
+        self.connect_btn.setEnabled(idle)
+        self.paste_btn.setEnabled(idle)
+        self.cancel_btn.setVisible(op == "connecting")
+        self.disconnect_btn.setVisible(idle and state == "connected")
+        self.recheck_btn.setVisible(idle and state == "unavailable")
+        # La vía "Borrador en Gmail" solo con la cuenta conectada.
+        connected = state == "connected"
+        self.via_buttons["gmail_draft"].setEnabled(connected)
+        self.draft_note.setText(self.draft_note_text if connected else DRAFT_DISABLED_NOTE)
+        self._relayout()
+
+    def _paste_secret(self) -> None:
+        clip = QApplication.clipboard()
+        text = clip.text().strip()
+        if not oauth.valid_client_secret(text):
+            self._show_gmail_error("bad_client_secret")
+            return
+        self.secret.setText(text)
+        clip.clear()
+        self.gmail_error.hide()
+        self._relayout()
+
+    def _connect_gmail(self) -> None:
+        if self._gmail_op is not None:
+            return
+        cid = self.client_id.text().strip()
+        if not oauth.valid_client_id(cid):
+            self._show_gmail_error("bad_client_id")
+            self._relayout()
+            return
+        secret = self.secret.text().strip()
+        self.secret.clear()          # el secreto no se queda en el campo
+        if not oauth.valid_client_secret(secret):
+            self._show_gmail_error("bad_client_secret")
+            self._relayout()
+            return
+        self.gmail_error.hide()
+        self._gmail_op = "connecting"
+        self._render_gmail()
+        self.gmail_connect_requested.emit(cid, secret)
+
+    def _disconnect_gmail(self) -> None:
+        if self._gmail_op is not None:
+            return
+        if not self._ask(self, "Desconectar Gmail",
+                         "Se revocará el permiso en Google y se borrará el token de este "
+                         "equipo.", "Desconectar", danger=True):
+            return
+        self._gmail_op = "disconnecting"
+        self._render_gmail()
+        self.gmail_disconnect_requested.emit()
+
+    def _toggle_guide(self, on: bool) -> None:
+        self.guide.setVisible(on)
+        self.guide_toggle.setText(("▾ " if on else "▸ ") +
+                                  "Cómo crear tu cliente en Google Cloud (5 minutos)")
+        self._relayout()
+
+    def _open(self, url: str) -> None:
+        if url not in OPENABLE_URLS:      # nunca se abre nada que no sea constante
+            return
+        try:
+            self.open_url(url)
+        except OSError:
+            self.fail("No se pudo abrir el navegador. Copia la dirección a mano: " + url)
+
+    # ------------------------------------------------------------ envío
+    def reload_sending(self) -> None:
+        try:
+            s = self.settings.sending()
+        except Exception as e:  # noqa: BLE001 - política ilegible
+            self.sending_box.setEnabled(False)
+            self.fail(f"No se pudo leer la política de seguridad ({e}).")
+            return
+        self.mode_buttons[s["mode"]].setChecked(True)
+        for spin, key in ((self.max_hour, "max_per_hour"), (self.max_day, "max_per_day"),
+                          (self.undo, "undo_seconds")):
+            spin.blockSignals(True)
+            spin.setValue(s[key])
+            spin.blockSignals(False)
+        self.pause_btn.setText("Reanudar envíos automáticos" if s["paused"]
+                               else "Pausar envíos automáticos")
+        self.pause_state.setVisible(s["paused"])
+        self.auto_all_line.setVisible(s["mode"] == "auto_all")
+        self.auto_manual_note.setVisible(s["mode"] == "auto_manual")
+        self.limits_note.setVisible(s["max_per_hour"] == 0 or s["max_per_day"] == 0)
+        self.sending_box.setEnabled(self.settings.delivery() == "gmail_draft")
+        self._relayout()
+
+    def refresh_sending(self) -> None:
+        """Otra pantalla (Inicio) cambió el modo o la pausa."""
+        self.reload_sending()
+
+    def _save_sending(self, **changes) -> bool:
+        try:
+            changed = self.settings.set_sending(**changes)
+        except SettingsError as e:
+            self.reload_sending()
+            self.fail(str(e))
+            return False
+        self.reload_sending()
+        if changed:
+            self.say(SAVED)
+            self.sending_changed.emit()
+        return True
+
+    def _save_mode(self, button) -> None:
+        mode = button.property("mode")
+        if mode == "auto_all" and self.settings.sending()["mode"] != "auto_all":
+            if not self._confirm_auto_all():
+                self.reload_sending()      # el radio vuelve al modo anterior
+                return
+        self._save_sending(mode=mode)
+
+    def _confirm_auto_all(self) -> bool:
+        dlg = AutoAllDialog(self)
+        ok = dlg.exec() == QDialog.Accepted and dlg.checkbox.isChecked()
+        dlg.deleteLater()
+        return ok
+
+    def _toggle_pause(self) -> None:
+        try:
+            paused = self.settings.sending()["paused"]
+        except Exception as e:  # noqa: BLE001
+            self.fail(str(e))
+            return
+        self._save_sending(paused=not paused)
+
+    # ------------------------------------------------------------ tus datos
+    def reload_profile(self) -> None:
+        try:
+            p = self.settings.profile()
+        except Exception as e:  # noqa: BLE001
+            self.fail(f"No se pudo leer la política de seguridad ({e}).")
+            return
+        self.fill_check.setChecked(p["fill_placeholders"])
+        for key, e in self.p_fields.items():
+            e.setText(p[key])
+
+    def _save_profile(self) -> None:
+        try:
+            changed = self.settings.set_profile(
+                fill_placeholders=self.fill_check.isChecked(),
+                **{k: e.text().strip() for k, e in self.p_fields.items()})
+        except SettingsError as e:
+            self.fail(str(e))
+            return
+        self.reload_profile()
+        self.say(SAVED if changed else "No había cambios que guardar.")
+
     # ------------------------------------------------------------ acciones
     def _save_via(self, button) -> None:
         via = button.property("via")
@@ -259,6 +754,10 @@ class SettingsPage(QWidget):
             self.settings.set_ui(delivery=via)
         except SettingsError as e:
             self.fail(str(e))
+            return
+        self.sending_box.setEnabled(via == "gmail_draft")
+        if via == "gmail_draft":
+            self.say("A partir de ahora, Automato usará tu cuenta de Gmail al aprobar.")
             return
         title = dict((k, t) for k, t, _ in VIA_OPTIONS)[via]
         self.say(f"A partir de ahora, los correos aprobados se abren en {title.lower()}.")

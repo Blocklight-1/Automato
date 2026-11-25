@@ -59,6 +59,8 @@ def _make_controller():
         task_done = Signal(str, dict)       # tipo de evento, cuerpo
         approval_done = Signal(str, dict)
         manual_done = Signal(str, dict)
+        gmail_state = Signal(dict)          # respuesta del conector (Ajustes)
+        gmail_refused = Signal(str)         # código: no se pudo iniciar la conexión
 
         def __init__(self, starter=None):
             super().__init__()
@@ -68,6 +70,9 @@ def _make_controller():
             self._starter = starter
             self.sup = None
             self._busy = threading.Lock()
+            # Cerrojo propio de Gmail: la conexión espera hasta ~310 s y no puede
+            # bloquear el resto de la aplicación (_run/_busy).
+            self._gmail_busy = threading.Lock()
             self._closing = False
 
         def _run(self, fn, wait: bool = False) -> None:
@@ -182,6 +187,88 @@ def _make_controller():
                     self.sup.reject(proposal_id)
             self._run(go, wait=True)
 
+        # ---------------------------------------------------- cuenta de Gmail
+        def _gmail_run(self, fn, on_error) -> bool:
+            """fn en un hilo con el cerrojo propio. Solo una operación a la vez."""
+            if not self._gmail_busy.acquire(blocking=False):
+                return False
+
+            def work():
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001 - sin el texto del error (podría ser el secreto)
+                    if not self._closing:
+                        on_error()
+                finally:
+                    self._gmail_busy.release()
+            threading.Thread(target=work, daemon=True).start()
+            return True
+
+        def gmail_status(self) -> None:
+            sup = self.sup
+            if sup is None:
+                self.gmail_state.emit({"state": "unavailable"})
+                return
+            self._gmail_run(lambda: self.gmail_state.emit(dict(sup.gmail_status())),
+                            lambda: self.gmail_state.emit({"state": "unavailable"}))
+
+        def gmail_connect(self, client_id: str, secret: str) -> None:
+            """Sigue connect() de connectors/gmail/cli.py. El secreto solo vive
+            en los argumentos de esta llamada."""
+            sup = self.sup
+            if sup is None:
+                self.gmail_refused.emit("internal_error")
+                return
+
+            def go():
+                from core.supervisor import SupervisorError
+                st = sup.gmail_status()
+                if st.get("state") == "connected":
+                    self.gmail_state.emit(dict(st))
+                    return
+                mark = sup.mark()
+                try:
+                    sup.gmail_connect(client_id, secret)
+                except SupervisorError:
+                    self.gmail_refused.emit("bad_client_id")
+                    return
+                try:
+                    kind, body = sup.wait_any(
+                        ("gmail_auth_opened", "gmail_auth_refused", "gmail_state"),
+                        since=mark, timeout=30)
+                    if kind == "gmail_auth_refused":
+                        self.gmail_refused.emit(str(body.get("code") or "internal_error"))
+                    elif kind == "gmail_state":
+                        self.gmail_state.emit(dict(body))
+                    else:
+                        self.gmail_state.emit(dict(sup.wait_for("gmail_state", since=mark,
+                                                                timeout=320)))
+                except SupervisorError:
+                    try:
+                        sup.gmail_cancel()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self.gmail_state.emit({"state": "disconnected", "code": "timeout"})
+            if not self._gmail_run(go, lambda: self.gmail_refused.emit("internal_error")):
+                self.gmail_refused.emit("busy")
+
+        def gmail_cancel(self) -> None:
+            """Directa, sin cerrojo: es lo que desbloquea una conexión en espera."""
+            if self.sup is not None:
+                try:
+                    self.sup.gmail_cancel()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        def gmail_disconnect(self) -> None:
+            sup = self.sup
+            if sup is None:
+                self.gmail_state.emit({"state": "unavailable"})
+                return
+            if not self._gmail_run(lambda: self.gmail_state.emit(dict(sup.gmail_disconnect())),
+                                   lambda: self.gmail_state.emit({"state": "unavailable"})):
+                self.gmail_refused.emit("busy")
+
         def pending_count(self) -> int:
             return len(self.sup.pending) if self.sup is not None else 0
 
@@ -266,6 +353,14 @@ def build(argv: list[str], starter=None, provider_service=None):
         win.providers_page.changed.connect(on_config_changed)
     if win.settings_page is not None:
         win.settings_page.links_changed.connect(on_config_changed)
+    if win.settings_page is not None:
+        sp = win.settings_page
+        sp.gmail_status_requested.connect(ctl.gmail_status)
+        sp.gmail_connect_requested.connect(ctl.gmail_connect)
+        sp.gmail_cancel_requested.connect(ctl.gmail_cancel)
+        sp.gmail_disconnect_requested.connect(ctl.gmail_disconnect)
+        ctl.gmail_state.connect(sp.on_gmail_state)
+        ctl.gmail_refused.connect(sp.on_gmail_refused)
     if win.task_page is not None:
         tp = win.task_page
         tp.submit.connect(lambda text: ctl.submit_task(

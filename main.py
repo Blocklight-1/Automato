@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import argparse  # noqa: E402
 
 from core import paths  # noqa: E402
+from core.result_texts import DRAFT_RESULTS  # noqa: E402
 
 
 GATEWAY_STATUS = {
@@ -60,36 +61,6 @@ WARNINGS = {
 }
 
 
-# Resultado de crear el borrador en Gmail (Fase 4, paso 3).
-DRAFT_RESULTS = {
-    "not_implemented": "Aprobación válida, pero este conector no crea borradores: "
-                       "no se ha creado nada.",
-    "gmail_not_connected": "Gmail no está conectado: no se ha creado nada. "
-                           "Conéctalo con: python -I main.py gmail connect",
-    "gmail_reconnect_needed": "Google ha invalidado el permiso (p. ej., cambio de contraseña): "
-                              "no se ha creado nada. Vuelve a conectar con: "
-                              "python -I main.py gmail connect",
-    "gmail_auth_failed": "No se pudo renovar el acceso a Gmail: no se ha creado nada. "
-                         "Inténtalo más tarde.",
-    "gmail_forbidden": "Gmail rechazó la operación (permiso insuficiente): no se ha creado nada.",
-    "gmail_rate_limited": "Gmail limita las peticiones ahora mismo: no se ha creado nada. "
-                          "Espera un momento.",
-    "gmail_unsafe_content": "El contenido no superó la comprobación final del conector: "
-                            "no se ha creado nada.",
-    "gmail_unavailable": "Gmail no respondió con claridad: el borrador PODRÍA haberse creado. "
-                         "Revisa tus Borradores antes de repetir la tarea.",
-    "gmail_error": "Gmail rechazó la petición: no se ha creado nada.",
-    # Envío (paso 3b)
-    "gmail_send_uncertain": "Gmail no respondió con claridad: el correo PODRÍA haberse "
-                            "enviado. Revisa Enviados antes de repetir.",
-    "send_disabled": "El modo de envío es 'borrador': no se ha enviado nada.",
-    "auto_not_allowed": "El modo de envío no permite enviar este correo sin aprobación.",
-    "auto_with_warnings": "El correo lleva avisos: no se envía sin tu aprobación.",
-    "sending_paused": "Los envíos automáticos están en pausa: no se ha enviado nada.",
-    "hourly_send_limit": "Se ha alcanzado tu límite de envíos por hora: no se ha enviado nada.",
-    "daily_send_limit": "Se ha alcanzado tu límite de envíos por día: no se ha enviado nada.",
-    "send_log_corrupt": "El registro de envíos está dañado: por seguridad no se envía nada.",
-}
 
 
 def task_wait() -> int:

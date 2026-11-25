@@ -42,7 +42,7 @@ from collections import deque  # noqa: E402
 from datetime import date  # noqa: E402
 
 from common.ipc import Channel, ChannelClosed, ProtocolError  # noqa: E402
-from core import approvals, paths, permissions, winsec  # noqa: E402
+from core import approvals, paths, permissions, placeholders, winsec  # noqa: E402
 from core import validation as v  # noqa: E402
 from core.audit_log import KEY_NAME, AuditLog  # noqa: E402
 from core.redaction import redact  # noqa: E402
@@ -489,6 +489,10 @@ class Bridge:
             reject("origin_not_allowed")
             return
         body = {**body, "args": {**body["args"], "origin": "ai"}}
+        # Paso 4a: el Bridge rellena [TU NOMBRE], [EMPRESA]... con los datos del
+        # usuario ANTES de validar: los filtros y el hash cubren el texto final.
+        filled_args, filled = placeholders.fill(body["args"], self.policy.profile)
+        body = {**body, "args": filled_args}
         task["proposals"] += 1
         if task["proposals"] > self.policy.limits["max_proposals_per_task"]:
             reject("too_many_proposals")
@@ -532,10 +536,10 @@ class Bridge:
                                      "status": "pending", "task_id": task_id}
         self.audit.write("proposal_pending", proposal_id=proposal_id, task_id=task_id,
                          operation=op, sha256=sha, args_size=size, warnings=warnings,
-                         policy_sha256=self.policy.sha256)
+                         policy_sha256=self.policy.sha256, filled=filled)
         self.notify("pending_added", proposal_id=proposal_id, task_id=task_id, operation=op,
                     args=canonical["args"], sha256=sha, expires=expires, warnings=warnings,
-                    summary=summary)
+                    summary=summary, filled=filled)
         w.channel.send("verdict", {"task_id": task_id, "accepted": True, "code": "pending_approval"})
 
     # ------------------------------------------------------------ control
