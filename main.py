@@ -164,6 +164,10 @@ def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "provider":
         from ai_gateway import cli
         return cli.main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "gmail":
+        # Orden provisional (Fase 4, paso 2b); la sustituirá Ajustes.
+        from connectors.gmail import cli as gmail_cli
+        return gmail_cli.main(sys.argv[2:], start_system)
     if len(sys.argv) > 1 and sys.argv[1] == "task":
         if len(sys.argv) != 3 or not sys.argv[2].strip():
             print('Uso: python -I main.py task "texto de la tarea entre comillas"')

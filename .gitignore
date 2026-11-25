@@ -1,5 +1,6 @@
 # Nunca deben entrar en el repositorio
 credentials.json
+client_secret*.json
 token.json
 *.token
 *.key

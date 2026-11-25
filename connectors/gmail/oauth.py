@@ -4,6 +4,11 @@ Basado en la documentación oficial revisada el 2026-11-24 (ver docs/PHASE4_PLAN
 redirección a http://127.0.0.1:<puerto aleatorio>, PKCE con S256, `state`
 contra CSRF y comprobación obligatoria del permiso concedido.
 
+Comportamiento real comprobado (2026-11-25, cuenta de pruebas): el canje del
+código SIN `client_secret` falla con `invalid_request`, aunque la documentación
+lo dé por opcional en escritorio. Con él, todo el flujo funciona, y la
+revocación con el token en el cuerpo del formulario también.
+
 SEGURIDAD:
 * Se pide UN solo permiso: gmail.compose. Si Google concede otro conjunto
   (más o menos), se rechaza y se revocan los tokens recibidos.

@@ -532,6 +532,92 @@ class SupervisorAuthUrlTests(unittest.TestCase):
                 self.assertEqual(s.history[0][0], "gmail_auth_refused")
 
 
+class FakeSup:
+    """Supervisor simulado para la orden provisional `gmail`."""
+
+    def __init__(self, state="disconnected", events=()):
+        self.state = state
+        self.events = list(events)
+        self.calls = []
+
+    def gmail_status(self):
+        return {"state": self.state, "account": EMAIL if self.state == "connected" else None}
+
+    def mark(self):
+        return 0
+
+    def gmail_connect(self, cid, secret):
+        self.calls.append(("connect", cid, secret))
+
+    def gmail_cancel(self):
+        self.calls.append(("cancel",))
+
+    def wait_any(self, types_, since, timeout):
+        return next(e for e in self.events if e[0] in types_)
+
+    def wait_for(self, t, since, timeout):
+        return next(e[1] for e in reversed(self.events) if e[0] == t)
+
+    def gmail_disconnect(self):
+        self.calls.append(("disconnect",))
+        return {"state": "disconnected", "account": None}
+
+
+class GmailCliTests(unittest.TestCase):
+    def setUp(self):
+        from connectors.gmail import cli
+        self.cli = cli
+
+    def quiet(self, fn, *a, **k):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = fn(*a, **k)
+        return rc, buf.getvalue()
+
+    def test_connect_ok(self):
+        sup = FakeSup(events=[("gmail_auth_opened", {}),
+                              ("gmail_state", {"state": "connected", "account": EMAIL})])
+        rc, out = self.quiet(self.cli.connect, sup, CLIENT_ID, None)
+        self.assertEqual(rc, 0)
+        self.assertEqual(sup.calls, [("connect", CLIENT_ID, None)])
+        self.assertIn("conectada (prueba@example.com)", out)
+
+    def test_connect_refused_url(self):
+        sup = FakeSup(events=[("gmail_auth_refused", {"code": "auth_url_invalid"})])
+        rc, out = self.quiet(self.cli.connect, sup, CLIENT_ID, None)
+        self.assertEqual(rc, 1)
+        self.assertIn("rechazó la página", out)
+
+    def test_connect_failure_explained(self):
+        sup = FakeSup(events=[("gmail_auth_opened", {}),
+                              ("gmail_state", {"state": "disconnected", "account": None,
+                                               "code": "scope_mismatch"})])
+        rc, out = self.quiet(self.cli.connect, sup, CLIENT_ID, None)
+        self.assertEqual(rc, 1)
+        self.assertIn("gmail.compose", out)
+
+    def test_connect_refuses_when_connected(self):
+        sup = FakeSup(state="connected")
+        rc, out = self.quiet(self.cli.connect, sup, CLIENT_ID, None)
+        self.assertEqual(rc, 1)
+        self.assertEqual(sup.calls, [])
+
+    def test_disconnect_needs_si(self):
+        sup = FakeSup(state="connected")
+        rc, out = self.quiet(self.cli.disconnect, sup, ask=lambda p: "no")
+        self.assertEqual(sup.calls, [])
+        rc, out = self.quiet(self.cli.disconnect, sup, ask=lambda p: "si")
+        self.assertEqual(sup.calls, [("disconnect",)])
+        self.assertIn("sin conectar", out)
+
+    def test_read_client_id(self):
+        self.assertEqual(self.cli.read_client_id(ask=lambda p: f"  {CLIENT_ID} "), CLIENT_ID)
+        with self.assertRaises(self.cli.CliError):
+            self.cli.read_client_id(ask=lambda p: "https://evil.example")
+
+
 class LiveControlChannelTests(LiveSystemTest):
     """Canal Supervisor<->Conector de extremo a extremo (conector de pruebas sin Gmail)."""
 
