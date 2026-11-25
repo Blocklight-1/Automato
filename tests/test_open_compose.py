@@ -101,7 +101,7 @@ class BackendTests(unittest.TestCase):
 
     def test_composite(self):
         c = CompositeBackend(GmailBackend(), ComposeBackend(opener=lambda u: None))
-        self.assertEqual(c.operations, {"gmail.create_draft", "mail.open_compose"})
+        self.assertEqual(c.operations, {"gmail.create_draft", "gmail.send", "mail.open_compose"})
         # Fase 4, paso 3: sin cuenta conectada, Gmail no crea nada.
         self.assertEqual(c.execute("gmail.create_draft", ARGS), (False, "gmail_not_connected"))
 

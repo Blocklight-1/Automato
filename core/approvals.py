@@ -31,16 +31,23 @@ SHA_PATTERN = re.compile(r"[0-9a-f]{64}")
 TOKEN_PATTERN = re.compile(r"[0-9a-f]{64}")
 
 
-def _message(proposal_id: str, sha256: str, expires: int) -> bytes:
-    return b"|".join([CONTEXT, proposal_id.encode(), sha256.encode(), str(expires).encode()])
+def _message(proposal_id: str, sha256: str, expires: int, auto: bool) -> bytes:
+    # "auto" (Fase 4, paso 3b): la firma distingue la aprobación humana de la
+    # automática de los modos sin aprobación. El conector comprueba que el modo
+    # del usuario permite una aprobación automática para ese correo.
+    kind = b"auto" if auto else b"human"
+    return b"|".join([CONTEXT, proposal_id.encode(), sha256.encode(), str(expires).encode(),
+                      kind])
 
 
-def sign(key: bytes, proposal_id: str, sha256: str, expires: int) -> str:
-    return hmac.new(key, _message(proposal_id, sha256, expires), hashlib.sha256).hexdigest()
+def sign(key: bytes, proposal_id: str, sha256: str, expires: int, auto: bool = False) -> str:
+    return hmac.new(key, _message(proposal_id, sha256, expires, auto),
+                    hashlib.sha256).hexdigest()
 
 
-def verify(key: bytes, proposal_id: str, sha256: str, expires: int, token: str) -> bool:
-    expected = sign(key, proposal_id, sha256, expires)
+def verify(key: bytes, proposal_id: str, sha256: str, expires: int, token: str,
+           auto: bool = False) -> bool:
+    expected = sign(key, proposal_id, sha256, expires, auto)
     return hmac.compare_digest(expected, token)
 
 

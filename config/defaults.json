@@ -1,8 +1,18 @@
 {
   "version": 1,
   "operations": {
-    "gmail.create_draft": {"enabled": true, "max_per_day": 20},
-    "mail.open_compose": {"enabled": true, "max_per_day": 50}
+    "gmail.create_draft": {
+      "enabled": true,
+      "max_per_day": 20
+    },
+    "gmail.send": {
+      "enabled": true,
+      "max_per_day": 500
+    },
+    "mail.open_compose": {
+      "enabled": true,
+      "max_per_day": 50
+    }
   },
   "recipients": {
     "allowed_domains": [],

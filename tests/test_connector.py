@@ -87,7 +87,7 @@ class CompromisedBridgeTests(unittest.TestCase):
             "hash_mismatch": dict(args=valid_args(to="espia@evil.com"), sha=good_sha),
             "approval_expired": dict(expires=int(time.time()) - 5),
             "approval_window_invalid": dict(expires=int(time.time()) + 86400),
-            "operation_not_supported": dict(operation="gmail.send"),
+            "operation_not_supported": dict(operation="gmail.send_draft"),
             "not_canonical": dict(args=valid_args(body="linea1\r\nlinea2")),
             "invalid_content:code_detected:shell": dict(args=valid_args(body="powershell -c x")),
             "invalid_content:unexpected_field": dict(args=valid_args(bcc="x@evil.com")),

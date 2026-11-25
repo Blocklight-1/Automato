@@ -21,7 +21,7 @@ from connectors.base import Backend  # noqa: E402
 
 class RecordingBackend(Backend):
     name = "recording"
-    operations = frozenset({"gmail.create_draft", "mail.open_compose"})
+    operations = frozenset({"gmail.create_draft", "gmail.send", "mail.open_compose"})
 
     def __init__(self, path: Path):
         self.path = path

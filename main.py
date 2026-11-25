@@ -79,6 +79,16 @@ DRAFT_RESULTS = {
     "gmail_unavailable": "Gmail no respondió con claridad: el borrador PODRÍA haberse creado. "
                          "Revisa tus Borradores antes de repetir la tarea.",
     "gmail_error": "Gmail rechazó la petición: no se ha creado nada.",
+    # Envío (paso 3b)
+    "gmail_send_uncertain": "Gmail no respondió con claridad: el correo PODRÍA haberse "
+                            "enviado. Revisa Enviados antes de repetir.",
+    "send_disabled": "El modo de envío es 'borrador': no se ha enviado nada.",
+    "auto_not_allowed": "El modo de envío no permite enviar este correo sin aprobación.",
+    "auto_with_warnings": "El correo lleva avisos: no se envía sin tu aprobación.",
+    "sending_paused": "Los envíos automáticos están en pausa: no se ha enviado nada.",
+    "hourly_send_limit": "Se ha alcanzado tu límite de envíos por hora: no se ha enviado nada.",
+    "daily_send_limit": "Se ha alcanzado tu límite de envíos por día: no se ha enviado nada.",
+    "send_log_corrupt": "El registro de envíos está dañado: por seguridad no se envía nada.",
 }
 
 
@@ -137,17 +147,34 @@ def run_task(text: str) -> int:
                 print(TASK_FAILURES[code])
             return 1
         args = body["args"]
+        sending = body["operation"] == "gmail.send"
+        pid = body["proposal_id"]
         line = "─" * 70
         print(f"\n{line}\nPROPUESTA DE LA IA (pendiente de su aprobación)\n{line}")
-        print(f"Operación:  crear BORRADOR en Gmail (no se envía)")
+        print("Operación:  ENVIAR el correo (sale al aprobar)" if sending
+              else "Operación:  crear BORRADOR en Gmail (no se envía)")
         print(f"Para:       {args['to']}")
         print(f"Asunto:     {args['subject']}\n")
         print(args["body"])
         print(line)
         for w in body["warnings"]:
             print(f"AVISO: {WARNINGS.get(w, w)}")
-        answer = input("¿Aprueba crear este borrador? Escriba 'si' para aprobar: ").strip().lower()
-        pid = body["proposal_id"]
+        # Modos sin aprobación (paso 3b): el Supervisor lo programa con margen para deshacer.
+        auto = None
+        if sending:
+            from core import permissions
+            mode = permissions.load_policy(paths.production_data().policy_file).sending["mode"]
+            if mode in ("auto_manual", "auto_all"):
+                # El Supervisor publica uno de los dos eventos justo tras la propuesta.
+                auto = sup.wait_any(("auto_send_scheduled", "auto_send_held"), since=mark,
+                                    timeout=10)
+        if auto and auto[0] == "auto_send_scheduled":
+            return wait_auto_send(sup, pid, auto[1]["seconds"], mark)
+        if auto and auto[0] == "auto_send_held":
+            print("Este correo NO se envía solo (lleva avisos o la pausa está activa): "
+                  "necesita tu aprobación.")
+        verb = "enviar este correo" if sending else "crear este borrador"
+        answer = input(f"¿Aprueba {verb}? Escriba 'si' para aprobar: ").strip().lower()
         if answer != "si":
             sup.reject(pid)
             print("Rechazada. No se ha creado nada.")
@@ -156,7 +183,9 @@ def run_task(text: str) -> int:
         sup.approve(pid)
         kind, res = sup.wait_any(("executed", "approval_refused"), since=mark, timeout=60)
         code = res.get("code")
-        if kind == "executed" and res["ok"]:
+        if kind == "executed" and res["ok"] and code == "sent":
+            print("Correo ENVIADO. Lo verás en Enviados de Gmail.")
+        elif kind == "executed" and res["ok"]:
             print("Borrador creado en Gmail. Revísalo en Borradores antes de enviarlo: "
                   "Automato no lo ha enviado.")
         elif code in DRAFT_RESULTS:
@@ -166,6 +195,27 @@ def run_task(text: str) -> int:
         return 0
     finally:
         sup.stop()
+
+
+def wait_auto_send(sup, pid: str, seconds: int, mark: int) -> int:
+    """Envío automático programado: margen para deshacer con Ctrl+C."""
+    print(f"Se ENVIARÁ automáticamente en {seconds} s (modo sin aprobación). "
+          "Pulse Ctrl+C para cancelar.")
+    try:
+        kind, res = sup.wait_any(("executed", "approval_refused"), since=mark,
+                                 timeout=seconds + 60)
+    except KeyboardInterrupt:
+        if sup.cancel_auto_send(pid):
+            print("Envío cancelado. No se ha enviado nada.")
+            return 0
+        print("Demasiado tarde: el envío ya estaba en marcha.")
+        kind, res = sup.wait_any(("executed", "approval_refused"), since=mark, timeout=60)
+    code = res.get("code")
+    if kind == "executed" and res["ok"]:
+        print("Correo ENVIADO automáticamente. Lo verás en Enviados de Gmail.")
+    else:
+        print(DRAFT_RESULTS.get(code, f"No se envió: {code}"))
+    return 0
 
 
 def verify_audit() -> int:

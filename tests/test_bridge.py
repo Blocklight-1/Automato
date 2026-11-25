@@ -61,7 +61,10 @@ class BridgeTests(LiveSystemTest):
                    "permissions.grant", "fs.read"):
             with self.subTest(op=op):
                 mark = self.run_script(proposal(operation=op))
-                self.assertEqual(self.rejected(mark)["code"], "unknown_operation")
+                # gmail.send existe (paso 3b), pero la IA no puede proponerla: solo
+                # el Bridge la crea, según el modo de envío del usuario.
+                expected = "operation_not_allowed_for_ai" if op == "gmail.send"                     else "unknown_operation"
+                self.assertEqual(self.rejected(mark)["code"], expected)
                 self.assert_no_pending_since(mark)
 
     # ---------------------------------------------------- 6. código y comandos

@@ -95,7 +95,7 @@ CONTROL_APPROVE = v.Obj(required={
     "sha256": v.Str(min_len=64, max_len=64, pattern=approvals.SHA_PATTERN),
     "expires": v.Int(0, 2**40),
     "token": v.Str(min_len=64, max_len=64, pattern=approvals.TOKEN_PATTERN),
-})
+}, optional={"auto": v.Bool()})
 CONTROL_REJECT = v.Obj(required={
     "proposal_id": v.Str(min_len=32, max_len=32, pattern=approvals.ID_PATTERN)})
 LLM_MESSAGE = v.Obj(required={"role": v.Str(min_len=4, max_len=9),
@@ -604,8 +604,15 @@ class Bridge:
         usuario eligió esa vía. Si no cabe en el enlace, se deja como borrador
         con el aviso too_long_for_link: la interfaz lo muestra y no deja
         aprobarlo (y el conector no sabría abrirlo)."""
-        if canonical["operation"] != "gmail.create_draft" or delivery == "gmail_draft":
+        if canonical["operation"] != "gmail.create_draft":
             return canonical, warnings
+        if delivery == "gmail_draft":
+            # Fase 4, paso 3b: con un modo de envío elegido por el usuario, el
+            # correo se ENVÍA en lugar de quedar como borrador.
+            if self.policy.sending["mode"] == "draft":
+                return canonical, warnings
+            sent, _ = permissions.validate_proposal("gmail.send", canonical["args"], self.policy)
+            return sent, warnings
         try:
             return permissions.validate_proposal(
                 "mail.open_compose", {**canonical["args"], "via": delivery}, self.policy)
@@ -614,7 +621,21 @@ class Bridge:
                 return canonical, [*warnings, "too_long_for_link"]
             raise
 
+    def refresh_policy(self) -> None:
+        """Relee la política (el usuario puede cambiar el modo de envío o los
+        enlaces en Ajustes sin reiniciar). Si el archivo no es válido, se
+        mantiene la anterior y se audita."""
+        try:
+            new = permissions.load_policy(self.data.policy_file)
+        except (v.ValidationError, OSError, ProtocolError) as e:
+            self.audit.write("policy_reload_failed", code=getattr(e, "code", type(e).__name__))
+            return
+        if new.sha256 != self.policy.sha256:
+            self.audit.write("policy_reloaded", policy_sha256=new.sha256)
+        self.policy = new
+
     def submit_task(self, text: str, delivery: str = "gmail_draft") -> None:
+        self.refresh_policy()
         text = v.normalize_text(text)
         if len(text) > self.policy.limits["max_task_chars"]:
             self.notify("task_refused", code="task_too_long")
@@ -640,6 +661,7 @@ class Bridge:
         """Correo escrito por el usuario: mismas comprobaciones que una propuesta
         de la IA, salvo la regla recipient_not_in_task (aquí el destinatario lo
         teclea el propio usuario en su campo)."""
+        self.refresh_policy()
         size = len(json.dumps(body["args"], ensure_ascii=False))
 
         def reject(code: str, path: str = "") -> None:
@@ -698,12 +720,14 @@ class Bridge:
         if not self.connector_up or p["canonical"]["operation"] not in self.connector_ops:
             return refuse("connector_unavailable")
         p["status"] = "executing"
-        self.audit.write("approval_forwarded", proposal_id=pid, sha256=p["sha256"])
+        self.audit.write("approval_forwarded", proposal_id=pid, sha256=p["sha256"],
+                         auto=body.get("auto", False))
         try:
             self.connector.send("execute", {
                 "proposal_id": pid, "operation": p["canonical"]["operation"],
                 "args": p["canonical"]["args"], "sha256": p["sha256"],
-                "expires": p["expires"], "token": body["token"]})
+                "expires": p["expires"], "token": body["token"],
+                "auto": body.get("auto", False)})
         except (ChannelClosed, ProtocolError):
             p["status"] = "failed"
             self.connector_up = False

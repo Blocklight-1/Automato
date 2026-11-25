@@ -25,6 +25,7 @@ from pathlib import Path
 
 from common.ipc import Channel, ChannelClosed, ProtocolError, canonical_dumps
 from connectors.gmail import oauth
+from connectors.send_limits import send_rule
 from core import approvals, paths, permissions, winsec
 from core.audit_log import KEY_NAME, AuditLog
 from core.redaction import REGISTRY
@@ -55,6 +56,8 @@ class Supervisor:
         self.url_opener = url_opener or os.startfile
         self.conn_ctl: Channel | None = None
         self._gmail_client_id: str | None = None
+        # Envíos automáticos programados (modos sin aprobación): id -> temporizador.
+        self._auto: dict[str, threading.Timer] = {}
         self.ac_name = ac_name
         self.audit_key = audit_key
         self.worker_script = worker_script or paths.CODE_ROOT / "ai_engine" / "worker.py"
@@ -216,6 +219,63 @@ class Supervisor:
                     self.pending.pop(body.get("proposal_id"), None)
                 self.history.append((msg_type, body))
                 self._cond.notify_all()
+            if msg_type == "pending_added":
+                self._maybe_auto_send(body)
+
+    # ------------------------------------------------------------ envío automático
+    def _maybe_auto_send(self, p: dict) -> None:
+        """Modos sin aprobación (paso 3b): programa el envío tras el margen para
+        deshacer. El conector vuelve a comprobar todas las reglas."""
+        if p.get("operation") != "gmail.send":
+            return
+        try:
+            sending = permissions.load_policy(self.data.policy_file).sending
+        except Exception as e:  # noqa: BLE001 - política ilegible: nada automático
+            self.audit.write("auto_send_skipped", code=type(e).__name__)
+            return
+        if sending["mode"] not in ("auto_manual", "auto_all"):
+            return
+        pid = p["proposal_id"]
+        code = send_rule(sending, p["args"].get("origin", "ai"), p.get("warnings", []), True)
+        delay = sending["undo_seconds"]
+        if not code and p["expires"] - time.time() < delay + 10:
+            code = "approval_ttl_too_short"
+        if code:
+            # Queda pendiente de aprobación humana (p. ej., lleva avisos).
+            self.audit.write("auto_send_held", proposal_id=pid, code=code)
+            with self._cond:
+                self.history.append(("auto_send_held", {"proposal_id": pid, "code": code}))
+                self._cond.notify_all()
+            return
+        timer = threading.Timer(delay, self._auto_fire, args=(pid,))
+        timer.daemon = True
+        with self._cond:
+            self._auto[pid] = timer
+            self.history.append(("auto_send_scheduled", {"proposal_id": pid, "seconds": delay}))
+            self._cond.notify_all()
+        self.audit.write("auto_send_scheduled", proposal_id=pid, seconds=delay)
+        timer.start()
+
+    def _auto_fire(self, pid: str) -> None:
+        with self._cond:
+            timer = self._auto.pop(pid, None)
+        if timer is None:
+            return  # cancelado mientras tanto
+        try:
+            self.approve(pid, auto=True)
+        except (SupervisorError, ChannelClosed, ProtocolError) as e:
+            self.audit.write("auto_send_failed", proposal_id=pid, code=type(e).__name__)
+
+    def cancel_auto_send(self, proposal_id: str) -> bool:
+        """"Deshacer": cancela un envío automático programado. True si llegó a tiempo."""
+        with self._cond:
+            timer = self._auto.pop(proposal_id, None)
+        if timer is None:
+            return False
+        timer.cancel()
+        self.audit.write("auto_send_cancelled", proposal_id=proposal_id)
+        self.reject(proposal_id)
+        return True
 
     def _read_connector(self) -> None:
         while True:
@@ -312,8 +372,11 @@ class Supervisor:
                                                      "body": body},
                                             "delivery": delivery})
 
-    def approve(self, proposal_id: str) -> None:
+    def approve(self, proposal_id: str, auto: bool = False) -> None:
         """Firma la aprobaciÃ³n del usuario para el contenido que se le mostrÃ³.
+
+        auto=True solo lo usa el envío automático (_auto_fire): la firma lo
+        indica y el conector comprueba que el modo del usuario lo permite.
 
         El hash se recalcula aquÃ­ sobre el contenido recibido (el que muestra
         la interfaz), sin fiarse del hash que envÃ­a el Bridge.
@@ -326,13 +389,17 @@ class Supervisor:
         if sha != p["sha256"]:
             self.audit.write("approval_hash_mismatch", proposal_id=proposal_id)
             raise SupervisorError("el contenido no coincide con su hash")
-        token = approvals.sign(self._approval_key, proposal_id, sha, p["expires"])
-        self.audit.write("user_approved", proposal_id=proposal_id, sha256=sha,
-                         operation=p["operation"])
+        token = approvals.sign(self._approval_key, proposal_id, sha, p["expires"], auto)
+        self.audit.write("auto_approved" if auto else "user_approved", proposal_id=proposal_id,
+                         sha256=sha, operation=p["operation"])
         self.control.send("approve", {"proposal_id": proposal_id, "sha256": sha,
-                                      "expires": p["expires"], "token": token})
+                                      "expires": p["expires"], "token": token, "auto": auto})
 
     def reject(self, proposal_id: str) -> None:
+        with self._cond:
+            timer = self._auto.pop(proposal_id, None)
+        if timer is not None:
+            timer.cancel()
         self.audit.write("user_rejected", proposal_id=proposal_id)
         self.control.send("reject", {"proposal_id": proposal_id})
 
@@ -378,6 +445,10 @@ class Supervisor:
 
     def stop(self) -> None:
         self._stopping = True
+        with self._cond:
+            timers, self._auto = list(self._auto.values()), {}
+        for t in timers:  # al cerrar, nada pendiente sale solo
+            t.cancel()
         try:
             if self.control and not self.control.closed:
                 self.control.send("shutdown", {})

@@ -37,6 +37,7 @@ import time  # noqa: E402
 
 from common.ipc import Channel, ChannelClosed, ProtocolError  # noqa: E402
 from connectors.base import Backend  # noqa: E402
+from connectors.send_limits import SendLog, send_rule  # noqa: E402
 from core import approvals, paths, permissions  # noqa: E402
 from core import validation as v  # noqa: E402
 from core.audit_log import KEY_NAME, AuditLog  # noqa: E402
@@ -52,7 +53,7 @@ EXECUTE = v.Obj(required={
     "sha256": v.Str(min_len=64, max_len=64, pattern=approvals.SHA_PATTERN),
     "expires": v.Int(0, 2**40),
     "token": v.Str(min_len=64, max_len=64, pattern=approvals.TOKEN_PATTERN),
-})
+}, optional={"auto": v.Bool()})
 INIT = v.Obj(required={"approval_key": v.Str(min_len=64, max_len=64,
                                               pattern=approvals.TOKEN_PATTERN)})
 
@@ -100,6 +101,7 @@ class ConnectorHost:
         self.backend = backend
         self.key = approval_key
         self.used = approvals.UsedApprovals(self.data.connector_dir / "used_approvals.json")
+        self.send_log = SendLog(self.data.connector_dir / "send_log.json")
         r = msvcrt.open_osfhandle(args.bridge_read, os.O_RDONLY | os.O_BINARY)
         w = msvcrt.open_osfhandle(args.bridge_write, os.O_WRONLY | os.O_BINARY)
         self.channel = Channel(r, w, max_in=MAX_MSG, max_out=MAX_MSG,
@@ -164,8 +166,9 @@ class ConnectorHost:
             v.check(EXECUTE, body)
         except v.ValidationError as e:
             return f"bad_message:{e.code}", {}
+        auto = body.get("auto", False)
         if not approvals.verify(self.key, body["proposal_id"], body["sha256"],
-                                body["expires"], body["token"]):
+                                body["expires"], body["token"], auto):
             return "bad_approval", {}
         now = time.time()
         if body["expires"] < now:
@@ -178,13 +181,28 @@ class ConnectorHost:
         # después de aprobar, prevalece la nueva.
         try:
             policy = permissions.load_policy(self.data.policy_file)
-            canonical, _ = permissions.validate_proposal(body["operation"], body["args"], policy)
+            canonical, warnings = permissions.validate_proposal(body["operation"], body["args"],
+                                                                policy)
         except v.ValidationError as e:
             return f"invalid_content:{e.code}", {}
         if canonical != {"operation": body["operation"], "args": body["args"]}:
             return "not_canonical", {}
         if permissions.content_hash(canonical) != body["sha256"]:
             return "hash_mismatch", {}
+        if auto and body["operation"] != "gmail.send":
+            return "auto_not_allowed", {}
+        if body["operation"] == "gmail.send":
+            # Paso 3b: reglas del envío con la política guardada por el usuario.
+            sending = policy.sending
+            code = send_rule(sending, canonical["args"].get("origin", "ai"), warnings, auto)
+            if code:
+                return code, {}
+            if not self.used.consume(body["proposal_id"], body["expires"]):
+                return "replay", {}
+            code = self.send_log.reserve(sending["max_per_hour"], sending["max_per_day"])
+            if code:
+                return code, {}
+            return "ok", canonical["args"]
         if not self.used.consume(body["proposal_id"], body["expires"]):
             return "replay", {}
         return "ok", canonical["args"]
@@ -213,7 +231,7 @@ class ConnectorHost:
                     self.audit.write("backend_error", proposal_id=pid_ok, error=type(e).__name__)
                 self.audit.write("execution_finished", proposal_id=pid_ok,
                                  operation=body["operation"], ok=ok, code=result_code,
-                                 sha256=body["sha256"])
+                                 sha256=body["sha256"], auto=body.get("auto", False))
                 self.channel.send("exec_result", {"proposal_id": pid_ok, "ok": ok,
                                                   "code": result_code})
         except ChannelClosed:

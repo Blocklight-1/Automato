@@ -10,8 +10,10 @@ SEGURIDAD:
   en una operación. La usan el Security Bridge y, de nuevo e independientemente,
   el conector (defensa en profundidad).
 
-Fase 1: solo existe gmail.create_draft (crear BORRADOR; no hay operación de
-envío en ninguna parte del código).
+Fase 1: solo existe gmail.create_draft (crear BORRADOR).
+Fase 4, paso 3b: existe gmail.send, pero solo se usa si el USUARIO elige en su
+política un modo de envío distinto de "draft" (ver SEND_MODES). La IA no puede
+elegir ni cambiar el modo.
 """
 from __future__ import annotations
 
@@ -41,6 +43,16 @@ class OperationSpec:
 
 ORIGINS = ("ai", "user")
 
+# Modos de envío (decisión del usuario, 2026-11-25). Los elige el usuario en
+# Ajustes; por defecto, "draft".
+#   draft         borrador con aprobación (el usuario envía desde Gmail)
+#   approve_send  aprobar = enviar
+#   auto_manual   lo que escribe el usuario se envía sin aprobación; lo de la IA, con ella
+#   auto_all      todo se envía sin aprobación (con aviso al activarlo)
+SEND_MODES = ("draft", "approve_send", "auto_manual", "auto_all")
+SENDING_DEFAULTS = {"mode": "draft", "max_per_hour": 10, "max_per_day": 50,
+                    "undo_seconds": 30, "paused": False}
+
 OPERATIONS: dict[str, OperationSpec] = {
     "gmail.create_draft": OperationSpec(
         name="gmail.create_draft",
@@ -51,6 +63,18 @@ OPERATIONS: dict[str, OperationSpec] = {
             "body": v.Str(min_len=1, max_len=20000, multiline=True),
         }, optional={"origin": v.Str(min_len=2, max_len=4)}),
         description="Crear un borrador en Gmail (no se envía).",
+    ),
+    # Fase 4, paso 3b: ENVIAR. Mismo contenido que el borrador; solo se llega a
+    # ella si el modo de envío del usuario no es "draft".
+    "gmail.send": OperationSpec(
+        name="gmail.send",
+        connector="gmail",
+        args_schema=v.Obj(required={
+            "to": v.Str(min_len=3, max_len=254),
+            "subject": v.Str(min_len=1, max_len=200),
+            "body": v.Str(min_len=1, max_len=20000, multiline=True),
+        }, optional={"origin": v.Str(min_len=2, max_len=4)}),
+        description="Enviar el correo (solo si el usuario eligió un modo de envío).",
     ),
     # Fase 3, paso 5: abrir el correo ya preparado para que el usuario pulse
     # Enviar. La vía (dónde se abre) la fija el usuario, nunca la IA.
@@ -83,10 +107,19 @@ POLICY_SCHEMA = v.Obj(required={
     "links": v.Obj(required={"allowed_domains": _DOMAIN_LIST},
                    optional={"allow_user_links": v.Bool(), "allow_ai_links": v.Bool()}),
     "approval_ttl_seconds": v.Int(min_value=30, max_value=1800),
+    # Fase 4, paso 3b. Opcional: si falta, SENDING_DEFAULTS. 0 = sin límite.
     "limits": v.Obj(required={
         "max_pending": v.Int(1, 100),
         "max_proposals_per_task": v.Int(1, 10),
         "max_task_chars": v.Int(1, 20000),
+    }),
+}, optional={
+    "sending": v.Obj(required={
+        "mode": v.Str(min_len=4, max_len=16),
+        "max_per_hour": v.Int(0, 1000),
+        "max_per_day": v.Int(0, 10000),
+        "undo_seconds": v.Int(0, 120),
+        "paused": v.Bool(),
     }),
 })
 
@@ -112,12 +145,18 @@ class Policy:
     def limits(self) -> dict:
         return self.data["limits"]
 
+    @property
+    def sending(self) -> dict:
+        return {**SENDING_DEFAULTS, **self.data.get("sending", {})}
+
 
 def parse_policy(raw: bytes) -> Policy:
     if len(raw) > MAX_POLICY_BYTES:
         raise v.ValidationError("policy_too_large")
     data = strict_loads(raw)
     v.check(POLICY_SCHEMA, data, "$policy")
+    if "sending" in data and data["sending"]["mode"] not in SEND_MODES:
+        raise v.ValidationError("bad_send_mode", "$policy.sending.mode")
     return Policy(data=data, sha256=hashlib.sha256(canonical_dumps(data)).hexdigest())
 
 
@@ -146,6 +185,25 @@ def set_links(path: Path, *, allow_user_links: bool, allow_ai_links: bool,
     parse_policy(json.dumps(data).encode())
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     return before, data["links"]
+
+
+def set_sending(path: Path, **changes) -> tuple[dict, dict]:
+    """Cambia el modo y los límites de envío. Devuelve (antes, después).
+    Valida antes de escribir: nunca guarda algo inválido."""
+    current = load_policy(path)
+    data = json.loads(json.dumps(current.data))
+    before = current.sending
+    after = {**before}
+    for k, val in changes.items():
+        if k not in SENDING_DEFAULTS:
+            raise v.ValidationError("unknown_sending_option")
+        after[k] = val
+    if after["mode"] not in SEND_MODES:
+        raise v.ValidationError("bad_send_mode")
+    data["sending"] = after
+    parse_policy(json.dumps(data).encode())
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    return before, after
 
 
 def add_missing_operations(path: Path) -> list[str]:
@@ -181,7 +239,7 @@ def validate_proposal(operation, args, policy: Policy) -> tuple[dict, list[str]]
     normalized = {k: (v.normalize_text(x) if type(x) is str else x) for k, x in args.items()}
     v.check(spec.args_schema, normalized, "$.args")
 
-    if operation in ("gmail.create_draft", "mail.open_compose"):
+    if operation in ("gmail.create_draft", "gmail.send", "mail.open_compose"):
         normalized["to"] = v.validate_email(normalized["to"])
         domain = normalized["to"].split("@")[1]
         rec = policy.data["recipients"]

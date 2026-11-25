@@ -47,7 +47,7 @@ class ProposalTests(unittest.TestCase):
 
     # --- operaciones no autorizadas
     def test_unknown_operations(self):
-        for op in ("gmail.send", "gmail.send_draft", "shell.exec", "system", "",
+        for op in ("gmail.send_draft", "gmail.sendmail", "shell.exec", "system", "",
                    "GMAIL.CREATE_DRAFT", "gmail.create_draft ", None, 1):
             with self.subTest(op=op), self.assertRaises(v.ValidationError) as cm:
                 validate_proposal(op, valid_args(), DEFAULT)

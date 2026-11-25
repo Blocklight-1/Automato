@@ -270,7 +270,7 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(self.drafts_requests(), [])
 
     def test_unknown_operation(self):
-        self.assertEqual(self.backend.execute("gmail.send", self.args()),
+        self.assertEqual(self.backend.execute("gmail.send_draft", self.args()),
                          (False, "operation_not_supported"))
 
     # --- nunca enviar --------------------------------------------------------------
@@ -280,15 +280,23 @@ class DraftTests(unittest.TestCase):
         self.assertEqual({p for _, p, _ in FakeGmail.log},
                          {"/token", "/gmail/v1/users/me/drafts"})
 
-    def test_no_send_route_in_code(self):
-        """Paso 3: el código del conector no contiene ninguna ruta de envío."""
-        forbidden = ("/send", "drafts/send", "messages/send", "/messages", "messages.send",
-                     "drafts.send", "messages.insert")
+    def test_only_one_send_route_in_code(self):
+        """Paso 3b: la ÚNICA ruta de envío es SEND_PATH en backend.py (usada solo por
+        gmail.send). Ni enviar borradores, ni insertar o importar mensajes."""
+        never = ("drafts/send", "drafts.send", "messages.insert", "messages/import",
+                 "/messages/batch", "users.settings")
         for f in (ROOT / "connectors").rglob("*.py"):
             text = f.read_text(encoding="utf-8")
-            for word in forbidden:
+            for word in never:
                 with self.subTest(file=f.name, word=word):
                     self.assertNotIn(word, text)
+            if f.name != "backend.py" or f.parent.name != "gmail":
+                with self.subTest(file=f.name):
+                    self.assertNotIn("/send", text)
+        backend = (ROOT / "connectors" / "gmail" / "backend.py").read_text(encoding="utf-8")
+        self.assertEqual(backend.count("/messages/send"), 1)
+        self.assertEqual(backend.count('SEND_PATH = "'), 1)    # una definición
+        self.assertEqual(backend.count("= SEND_PATH,"), 1)     # y un único uso (gmail.send)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,75 @@
+"""Reglas y límites del ENVÍO, comprobados por el conector (Fase 4, paso 3b).
+
+El conector es la última barrera: aunque el Supervisor o el Bridge fallaran,
+aquí se vuelve a comprobar, con la política que el usuario tiene guardada:
+
+* Que el modo de envío permite enviar (no es "draft").
+* Si la aprobación es AUTOMÁTICA (lo indica la firma del Supervisor):
+  - el modo debe ser auto_all, o auto_manual y el correo escrito por el usuario;
+  - el correo no puede llevar avisos de los filtros (decisión del usuario);
+  - los envíos no pueden estar en pausa.
+* Límites por hora y por día (0 = sin límite), con un registro persistente de
+  envíos. Cuenta cada INTENTO de envío autorizado, haya salido o no: es la
+  opción conservadora.
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+HOUR = 3600
+DAY = 86400
+
+
+def send_rule(sending: dict, origin: str, warnings: list, auto: bool) -> str | None:
+    """Devuelve None si se puede enviar, o el código del motivo."""
+    mode = sending["mode"]
+    if mode == "draft":
+        return "send_disabled"
+    if auto:
+        if mode == "auto_all":
+            pass
+        elif mode == "auto_manual" and origin == "user":
+            pass
+        else:
+            return "auto_not_allowed"
+        if warnings:
+            return "auto_with_warnings"
+        if sending["paused"]:
+            return "sending_paused"
+    return None
+
+
+class SendLog:
+    def __init__(self, path: Path):
+        self.path = path
+
+    def _load(self) -> list[int]:
+        if not self.path.exists():
+            return []
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(data, list) or not all(type(x) is int for x in data):
+                raise ValueError
+            return data
+        except (ValueError, OSError):
+            # Registro dañado: se falla de forma cerrada (no se envía).
+            raise RuntimeError("send_log_corrupt") from None
+
+    def reserve(self, max_per_hour: int, max_per_day: int, now: float | None = None) -> str | None:
+        """Comprueba los límites y, si hay hueco, anota el envío. None = permitido."""
+        now = int(now if now is not None else time.time())
+        try:
+            log = [t for t in self._load() if t > now - DAY]
+        except RuntimeError:
+            return "send_log_corrupt"
+        if max_per_hour and sum(1 for t in log if t > now - HOUR) >= max_per_hour:
+            return "hourly_send_limit"
+        if max_per_day and len(log) >= max_per_day:
+            return "daily_send_limit"
+        log.append(now)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(log), encoding="utf-8")
+        tmp.replace(self.path)
+        return None
