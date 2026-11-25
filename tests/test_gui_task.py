@@ -70,6 +70,8 @@ class TaskPageTests(unittest.TestCase):
         no_ai = self.TaskPage(lambda: (None, 0), self.tokens)
         no_ai.task.setPlainText("Escribe a ana@empresa.es")
         self.assertFalse(no_ai.send_btn.isEnabled())
+        no_ai.tick.stop()
+        no_ai.deleteLater()
 
     def test_too_long_task_blocked(self):
         from gui.task_page import MAX_TASK_CHARS
@@ -189,6 +191,8 @@ class ControllerTaskTests(unittest.TestCase):
         self.assertIn(("submit", "Escribe a ana@empresa.es"), calls)
         self.assertIn(("wait", 210), calls)
         self.assertIn(("approve", "ab" * 16), calls)
+        ctl.deleteLater()
+        app.processEvents()
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 no instalado en gui-libs")
@@ -207,6 +211,12 @@ class ManualPageTests(unittest.TestCase):
         self.sent, self.approved = [], []
         self.page.manual_submit.connect(lambda *a: self.sent.append(a))
         self.page.approve.connect(self.approved.append)
+
+    def tearDown(self):
+        # Pantalla sin padre y con reloj propio: cerrarla aquí, no al salir de Python.
+        self.page.tick.stop()
+        self.page.deleteLater()
+        self.app.processEvents()
 
     def test_needs_all_fields_and_works_without_ai(self):
         self.assertFalse(self.page.send_btn.isEnabled())
@@ -249,6 +259,12 @@ class DeliveryPageTests(unittest.TestCase):
         from gui import theme
         from gui.task_page import TaskPage
         cls.page = TaskPage(lambda: ("P, m", 60), theme.TOKENS["light"])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.page.tick.stop()
+        cls.page.deleteLater()
+        cls.app.processEvents()
 
     def open_proposal(self, **over):
         p = proposal(operation="mail.open_compose", warnings=[])

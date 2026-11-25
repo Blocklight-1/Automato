@@ -154,6 +154,10 @@ class ProvidersPageTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        cls.win.close()
+        cls.win.deleteLater()
+        cls.ctl.deleteLater()
+        cls.app.processEvents()
         shutil.rmtree(cls.data.root, ignore_errors=True)
 
     def setUp(self):

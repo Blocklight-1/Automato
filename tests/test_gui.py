@@ -60,6 +60,13 @@ class GuiTests(unittest.TestCase):
                                                starter=lambda: None,
                                                provider_service=ProviderService(new_data_paths()))
 
+    @classmethod
+    def tearDownClass(cls):
+        cls.win.close()
+        cls.win.deleteLater()
+        cls.ctl.deleteLater()
+        cls.app.processEvents()
+
     def wait_until(self, cond, timeout=5.0):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
