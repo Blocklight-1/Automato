@@ -60,6 +60,28 @@ WARNINGS = {
 }
 
 
+# Resultado de crear el borrador en Gmail (Fase 4, paso 3).
+DRAFT_RESULTS = {
+    "not_implemented": "Aprobación válida, pero este conector no crea borradores: "
+                       "no se ha creado nada.",
+    "gmail_not_connected": "Gmail no está conectado: no se ha creado nada. "
+                           "Conéctalo con: python -I main.py gmail connect",
+    "gmail_reconnect_needed": "Google ha invalidado el permiso (p. ej., cambio de contraseña): "
+                              "no se ha creado nada. Vuelve a conectar con: "
+                              "python -I main.py gmail connect",
+    "gmail_auth_failed": "No se pudo renovar el acceso a Gmail: no se ha creado nada. "
+                         "Inténtalo más tarde.",
+    "gmail_forbidden": "Gmail rechazó la operación (permiso insuficiente): no se ha creado nada.",
+    "gmail_rate_limited": "Gmail limita las peticiones ahora mismo: no se ha creado nada. "
+                          "Espera un momento.",
+    "gmail_unsafe_content": "El contenido no superó la comprobación final del conector: "
+                            "no se ha creado nada.",
+    "gmail_unavailable": "Gmail no respondió con claridad: el borrador PODRÍA haberse creado. "
+                         "Revisa tus Borradores antes de repetir la tarea.",
+    "gmail_error": "Gmail rechazó la petición: no se ha creado nada.",
+}
+
+
 def task_wait() -> int:
     """Espera máxima de una tarea según los límites del modelo activo."""
     from ai_gateway import providers_config as pc
@@ -133,13 +155,14 @@ def run_task(text: str) -> int:
         mark = sup.mark()
         sup.approve(pid)
         kind, res = sup.wait_any(("executed", "approval_refused"), since=mark, timeout=60)
+        code = res.get("code")
         if kind == "executed" and res["ok"]:
-            print("Borrador creado.")
-        elif res.get("code") == "not_implemented":
-            print("Aprobación válida, pero Gmail aún no está conectado (Fase 4): "
-                  "no se ha creado nada.")
+            print("Borrador creado en Gmail. Revísalo en Borradores antes de enviarlo: "
+                  "Automato no lo ha enviado.")
+        elif code in DRAFT_RESULTS:
+            print(DRAFT_RESULTS[code])
         else:
-            print(f"No se ejecutó: {res.get('code')}")
+            print(f"No se ejecutó: {code}")
         return 0
     finally:
         sup.stop()

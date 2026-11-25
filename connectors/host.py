@@ -250,10 +250,11 @@ def main() -> int:
     key = read_init()
     args = parse_args()
     holder: dict = {}
-    account = GmailAccount(GoogleClient(), secrets_store,
-                           lambda event, **f: holder["host"].audit.write(event, **f))
-    host = ConnectorHost(args, CompositeBackend(GmailBackend(account), ComposeBackend()), key,
-                         account=account)
+    def audit(event, **f):
+        holder["host"].audit.write(event, **f)
+    account = GmailAccount(GoogleClient(), secrets_store, audit)
+    host = ConnectorHost(args, CompositeBackend(GmailBackend(account, audit), ComposeBackend()),
+                         key, account=account)
     holder["host"] = host
     account.load()
     return host.run()
