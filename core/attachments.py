@@ -159,7 +159,11 @@ def _check_zip(data: bytes) -> None:
                 raise AttachmentError("archive_encrypted")
             if i.is_dir():
                 continue
-            ext = extension(i.filename.replace("\\", "/").rsplit("/", 1)[-1])
+            base = i.filename.replace("\\", "/").rsplit("/", 1)[-1]
+            # Windows quita los puntos y espacios finales al extraer ("x.exe." ->
+            # "x.exe") y ":" abre un flujo alternativo ("x.exe:y"): se normaliza.
+            base = base.split(":", 1)[0].rstrip(". \t")
+            ext = extension(base)
             if ext in GMAIL_BLOCKED:
                 raise AttachmentError("archive_blocked_content")
             if ext in NESTED_ARCHIVES:

@@ -112,6 +112,12 @@ class DetectTests(unittest.TestCase):
                 with self.assertRaises(att.AttachmentError) as cm:
                     att.detect("a.zip", data)
                 self.assertEqual(cm.exception.code, code)
+        for trick in ("virus.exe.", "virus.exe ", "virus.EXE. . ", "virus.exe:flujo",
+                      "a/b\\virus.exe"):
+            with self.subTest(trick=trick):
+                with self.assertRaises(att.AttachmentError) as cm:
+                    att.detect("a.zip", make_zip(trick))
+                self.assertEqual(cm.exception.code, "archive_blocked_content")
         for blocked in ("js", "ps1", "lnk", "bat", "msi", "iso", "jar", "vbs", "scr"):
             with self.subTest(blocked=blocked):
                 with self.assertRaises(att.AttachmentError):
