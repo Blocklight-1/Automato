@@ -488,9 +488,10 @@ class SettingsPage(QWidget):
         av.setContentsMargins(28, 6, 0, 0)
         av.setSpacing(6)
         av.addWidget(label("Terminal de comandos", "h3"))
-        t = label("Abre PowerShell en la carpeta de Automato para usar los comandos, por "
-                  "ejemplo python -I main.py --selfcheck. Los comandos arrancan sus propios "
-                  "procesos: mejor con la ventana de Automato cerrada.", "muted", wrap=True)
+        t = label("Abre PowerShell en la carpeta de Automato para usar los comandos. Para "
+                  "ver la ayuda con todos ellos, escribe python -I main.py help. Los comandos "
+                  "arrancan sus propios procesos: mejor con la ventana de Automato cerrada.",
+                  "muted", wrap=True)
         av.addWidget(t)
         self.term_btn = QPushButton("Abrir terminal")
         self.term_btn.setProperty("variant", "quiet")

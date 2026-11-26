@@ -2,47 +2,68 @@
 
 Plataforma de automatización con IA cuya prioridad es la seguridad. La IA solo **propone**: un Security Bridge valida cada propuesta, el usuario la aprueba expresamente y un conector aislado la ejecuta.
 
-**Estado: Fase 1 (cimientos y seguridad).** Todavía no hay proveedores de IA, ni Gmail, ni interfaz gráfica.
+**Estado: Fase 4 en curso (conector de Gmail).**
+- Terminado: la interfaz gráfica, los proveedores de IA, el correo manual, la cuenta de Gmail (borradores y envío) y los modos de envío.
+- Pendiente: los adjuntos y el cierre de la fase.
 
 ## Requisitos
 
 - Windows 11 (Windows 10 no se ha probado).
 - Python 3.14 para el Supervisor, el Bridge y el Conector.
 - Python embebido oficial para el AI Worker; se instala con el script de instalación.
-- Ninguna dependencia externa en la Fase 1.
+- PySide6-Essentials para la interfaz; se instala con su script, verificando hashes y firmas.
 
 ## Instalación
 
 ```powershell
 cd C:\dev\Automato
 python -I tools\setup_runtime.py
+python -I tools\setup_gui.py
+python -I tools\make_shortcut.py
 ```
 
-El script descarga `python-3.14.5-embed-amd64.zip` de python.org, verifica la firma Authenticode de los 32 ejecutables y lo instala en `%LOCALAPPDATA%\Automato\runtime`.
+- `setup_runtime.py` descarga `python-3.14.5-embed-amd64.zip` de python.org, verifica la firma Authenticode de los ejecutables y lo instala en `%LOCALAPPDATA%\Automato\runtime`.
+- `setup_gui.py` instala la interfaz en `%LOCALAPPDATA%\Automato\gui-libs`.
+- `make_shortcut.py` crea el acceso directo en el escritorio.
 
-## Uso (Fase 1)
+## Uso
+
+Lo normal es abrir Automato desde el acceso directo del escritorio, o con `pythonw -I main.py`. Todo se hace desde la ventana. Los comandos de la terminal son opcionales:
 
 ```powershell
-python -I main.py --selfcheck
+python -I main.py help
 ```
 
-Arranca todos los procesos, comprueba que se comunican y los detiene.
-
-```powershell
-python -I main.py --verify-audit
-```
-
-Verifica las cadenas de auditoría.
+Muestra la lista de comandos: comprobación del sistema, auditoría, proveedores, tareas y Gmail.
 
 ```powershell
 python -I run_tests.py
 ```
 
-Ejecuta las 73 pruebas.
+Ejecuta las pruebas (423 en el paso 4e).
+
+## ⚠️ Modos de envío
+
+Si conectas una cuenta de Gmail, en **Ajustes → Qué pasa al aprobar** puedes elegir entre cuatro modos:
+
+1. **Borrador con aprobación** (por defecto): el correo queda en Borradores y lo envías tú desde Gmail.
+2. **Aprobar = enviar:** al aprobarlo en Automato, se envía.
+3. **Correos manuales sin aprobación:** lo que escribes tú se envía solo; lo que redacta la IA sigue necesitando tu aprobación.
+4. **Todo sin aprobación:** también se envían solos los correos que redacta la IA, **sin que nadie los revise**.
+
+**El modo 4 quita la principal protección de Automato.** Un texto manipulado, un error del modelo o una petición mal escrita pueden acabar en un correo enviado desde tu cuenta. Para activarlo hay que marcar una casilla expresa, y quedan estas salvaguardas:
+- un margen para deshacer (30 s por defecto);
+- límites por hora y por día (10 y 50 por defecto);
+- pausa inmediata;
+- un correo con avisos de los filtros nunca sale solo.
+
+Aun así, úsalo solo si entiendes el riesgo.
 
 ## Documentación
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): procesos, flujo, protocolo y decisiones.
 - [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md): activos, atacantes y defensas.
 - [docs/ISOLATION_LIMITS.md](docs/ISOLATION_LIMITS.md): qué está verificado y qué no.
-- [docs/PHASE1_REPORT.md](docs/PHASE1_REPORT.md): informe de cierre de la Fase 1.
+- [docs/PROVIDERS.md](docs/PROVIDERS.md): proveedores de IA.
+- Informes de cierre: [Fase 1](docs/PHASE1_REPORT.md), [Fase 2](docs/PHASE2_REPORT.md), [Fase 3](docs/PHASE3_REPORT.md).
+- [docs/PHASE4_PLAN.md](docs/PHASE4_PLAN.md): plan y estado de la Fase 4.

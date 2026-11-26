@@ -7,6 +7,7 @@ Fase 1 (sin interfaz gráfica, sin IA, sin Gmail):
     python -I main.py --selfcheck      arranca todos los procesos, comprueba que
                                        hablan entre sí y los detiene
     python -I main.py --verify-audit   verifica las cadenas de auditoría
+    python -I main.py help             lista de todos los comandos
 
 Fase 2 (proveedores de IA):
     python -I main.py provider show    proveedor activo, modelo y límites
@@ -200,7 +201,36 @@ def verify_audit() -> int:
     return 0 if all(r["status"] != "fail" for r in rows) else 2
 
 
+HELP_TEXT = """Automato — comandos (desde la carpeta de Automato, en PowerShell)
+
+  pythonw -I main.py                    abre la interfaz (lo normal; sin terminal)
+  python -I main.py help                muestra esta ayuda (también -h o --help)
+
+Comprobaciones
+  python -I main.py --selfcheck         arranca los procesos, comprueba que se
+                                        comunican y los detiene (no gasta IA)
+  python -I main.py --verify-audit      verifica las cadenas de auditoría
+
+Proveedores de IA
+  python -I main.py provider show       proveedor activo, modelo y límites
+  python -I main.py provider --help     resto: presets, add, models, select,
+                                        limits, model-limits, set-key, remove
+
+Tareas y Gmail
+  python -I main.py task "..."          pide un correo a la IA y pide aprobación
+  python -I main.py gmail status        estado de la cuenta de Gmail
+  python -I main.py gmail --help        resto: connect, disconnect, send-mode,
+                                        pause, resume
+
+Los comandos arrancan sus propios procesos: mejor con la ventana de Automato
+cerrada. Todo esto se puede hacer también desde la interfaz.
+"""
+
+
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] in ("help", "-h", "--help", "/?"):
+        print(HELP_TEXT, end="")
+        return 0
     if len(sys.argv) > 1 and sys.argv[1] == "provider":
         from ai_gateway import cli
         return cli.main(sys.argv[2:])
