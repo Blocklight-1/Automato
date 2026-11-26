@@ -154,7 +154,7 @@ class SettingsPageTests(unittest.TestCase):
         self.assertTrue(self.page.via_buttons["gmail_web"].isChecked())
         self.assertFalse(self.page.user_links.isChecked())
         self.assertFalse(self.page.ai_links.isChecked())
-        self.assertFalse(self.page.attachments.isEnabled())
+        self.assertFalse(self.page.attachments.isChecked())       # adjuntos apagados
         self.assertTrue(self.page.adv.isHidden())                 # Avanzado oculto
 
     def test_via_saved_immediately(self):

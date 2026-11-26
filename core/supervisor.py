@@ -27,6 +27,7 @@ from common.ipc import Channel, ChannelClosed, ProtocolError, canonical_dumps
 from connectors.gmail import oauth
 from connectors.send_limits import send_rule
 from core import approvals, paths, permissions, winsec
+from core import attachments as att
 from core.audit_log import KEY_NAME, AuditLog
 from core.redaction import REGISTRY
 
@@ -83,6 +84,10 @@ class Supervisor:
         self.container: winsec.AppContainer | None = None
         self._approval_key = b""
         self._logs: list = []
+        # Paso 5: copias congeladas de los adjuntos y cuándo se eligieron (las
+        # que aún no van en ninguna propuesta se conservan un rato).
+        self.attachments = att.Store(data.attachments_dir)
+        self._staged: dict[str, float] = {}
 
     # ------------------------------------------------------------ preparaciÃ³n
     def prepare(self) -> None:
@@ -97,6 +102,8 @@ class Supervisor:
         for d in self.data.all_dirs():
             d.mkdir(parents=True, exist_ok=True)
         winsec.restrict_to_owner(self.data.root)
+        # Paso 5: copias de adjuntos de una ejecución anterior, ya inservibles.
+        self.attachments.purge()
         permissions.write_default_policy(self.data.policy_file)
         # Operaciones nuevas de esta versión (p. ej. mail.open_compose).
         self._policy_added = permissions.add_missing_operations(self.data.policy_file)
@@ -223,6 +230,8 @@ class Supervisor:
                     self.pending.pop(body.get("proposal_id"), None)
                 self.history.append((msg_type, body))
                 self._cond.notify_all()
+            if msg_type in ("executed", "pending_expired", "rejected"):
+                self._cleanup_attachments()
             if msg_type == "pending_added":
                 self._maybe_auto_send(body)
 
@@ -235,7 +244,8 @@ class Supervisor:
         if p.get("operation") != "gmail.send":
             return
         try:
-            sending = permissions.load_policy(self.data.policy_file).sending
+            policy = permissions.load_policy(self.data.policy_file)
+            sending = policy.sending
         except Exception as e:  # noqa: BLE001 - política ilegible: nada automático
             self.audit.write("auto_send_skipped", code=type(e).__name__)
             with self._cond:
@@ -251,7 +261,9 @@ class Supervisor:
                 self.history.append(("send_needs_approval", {"proposal_id": pid}))
                 self._cond.notify_all()
             return
-        code = send_rule(sending, p["args"].get("origin", "ai"), p.get("warnings", []), True)
+        code = send_rule(sending, p["args"].get("origin", "ai"), p.get("warnings", []), True,
+                         attachments=bool(p["args"].get("attachments")),
+                         auto_attachments=policy.attachments["allow_auto_send"])
         delay = sending["undo_seconds"]
         if not code and p["expires"] - time.time() < delay + 10:
             code = "approval_ttl_too_short"
@@ -409,18 +421,69 @@ class Supervisor:
         rechaza entonces la propuesta (reject() también cancela un temporizador)."""
         return self._wait_pid(SEND_DECISIONS, proposal_id, since, timeout)
 
-    def submit_task(self, text: str, delivery: str = "gmail_draft") -> None:
-        self.control.send("submit_task", {"text": text, "delivery": delivery})
+    # -- adjuntos (paso 5) ----------------------------------------------
+    STAGED_KEEP_SECONDS = 3600
+
+    def stage_attachment(self, source: Path) -> dict:
+        """El USUARIO eligió un archivo: se comprueba y se congela una copia.
+        Devuelve los metadatos (nombre, tamaño, tipo, huella) que viajan en la
+        propuesta. Lanza att.AttachmentError con un código si no se admite."""
+        policy = permissions.load_policy(self.data.policy_file).attachments
+        if not policy["enabled"]:
+            raise att.AttachmentError("attachments_disabled")
+        meta = self.attachments.stage(Path(source), allow_zip=policy["allow_zip"])
+        with self._cond:
+            self._staged[meta["sha256"]] = time.monotonic()
+        self.audit.write("attachment_staged", sha256=meta["sha256"], size=meta["size"],
+                         type=meta["type"])
+        return meta
+
+    def discard_attachment(self, sha256: str) -> None:
+        """El usuario quitó un adjunto antes de enviarlo."""
+        with self._cond:
+            self._staged.pop(sha256, None)
+        self._cleanup_attachments()
+
+    def _cleanup_attachments(self) -> None:
+        """Borra las copias que ya no usa ninguna propuesta pendiente."""
+        now = time.monotonic()
+        with self._cond:
+            keep = {a["sha256"] for p in self.pending.values()
+                    for a in p.get("args", {}).get("attachments", [])}
+            for sha, t in list(self._staged.items()):
+                if now - t > self.STAGED_KEEP_SECONDS:
+                    del self._staged[sha]
+            keep |= set(self._staged)
+        self.attachments.purge(keep)
+
+    def submit_task(self, text: str, delivery: str = "gmail_draft",
+                    attachments: list[dict] | None = None) -> None:
+        body = {"text": text, "delivery": delivery}
+        if attachments:
+            body["attachments"] = list(attachments)
+            self._mark_used(attachments)
+        self.control.send("submit_task", body)
 
     def submit_manual(self, to: str, subject: str, body: str,
-                      delivery: str = "gmail_draft") -> None:
+                      delivery: str = "gmail_draft",
+                      attachments: list[dict] | None = None) -> None:
         """Correo escrito por el usuario: el Bridge lo valida igual que una
         propuesta de la IA y lo deja pendiente de la misma aprobación."""
-        self.audit.write("manual_submitted", chars=len(subject) + len(body))
+        self.audit.write("manual_submitted", chars=len(subject) + len(body),
+                         attachments=len(attachments or []))
+        args = {"to": to, "subject": subject, "body": body}
+        if attachments:
+            args["attachments"] = list(attachments)
+            self._mark_used(attachments)
         self.control.send("submit_manual", {"operation": "gmail.create_draft",
-                                            "args": {"to": to, "subject": subject,
-                                                     "body": body},
-                                            "delivery": delivery})
+                                            "args": args, "delivery": delivery})
+
+    def _mark_used(self, attachments: list[dict]) -> None:
+        # Se renueva el plazo: la propuesta puede tardar en llegar (la IA redacta).
+        with self._cond:
+            for a in attachments:
+                if isinstance(a, dict) and isinstance(a.get("sha256"), str):
+                    self._staged[a["sha256"]] = time.monotonic()
 
     def approve(self, proposal_id: str, auto: bool = False) -> None:
         """Firma la aprobaciÃ³n del usuario para el contenido que se le mostrÃ³.

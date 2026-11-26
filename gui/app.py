@@ -62,6 +62,8 @@ def _make_controller():
         gmail_state = Signal(dict)          # respuesta del conector (Ajustes)
         gmail_refused = Signal(str)         # código: no se pudo iniciar la conexión
         undo_done = Signal(str, bool)       # proposal_id, True si se canceló a tiempo
+        attachment_staged = Signal(str, str, dict)   # pantalla, ruta, metadatos
+        attachment_failed = Signal(str, str, str)    # pantalla, ruta, código
 
         def __init__(self, starter=None):
             super().__init__()
@@ -209,7 +211,44 @@ def _make_controller():
                     self.undo_done.emit(proposal_id, ok)
             threading.Thread(target=work, daemon=True).start()
 
-        def submit_task(self, text: str, wait: int, delivery: str = "gmail_draft") -> None:
+        # ---------------------------------------------------- adjuntos
+        def stage_attachment(self, path: str, tag: str) -> None:
+            """Comprueba y congela el archivo que eligió el usuario, en un hilo propio
+            (leer hasta 25 MB no puede bloquear la ventana ni el cerrojo _busy)."""
+            sup = self.sup
+
+            def work():
+                from core import attachments as att
+                if sup is None:
+                    self.attachment_failed.emit(tag, path, "attachment_unavailable")
+                    return
+                try:
+                    meta = sup.stage_attachment(path)
+                except att.AttachmentError as e:
+                    code = e.code
+                except Exception:  # noqa: BLE001 - sin el texto (podría llevar la ruta)
+                    code = "attachment_failed"
+                else:
+                    if not self._closing:
+                        self.attachment_staged.emit(tag, path, dict(meta))
+                    return
+                if not self._closing:
+                    self.attachment_failed.emit(tag, path, code)
+            threading.Thread(target=work, daemon=True).start()
+
+        def discard_attachment(self, sha256: str) -> None:
+            sup = self.sup
+
+            def work():
+                try:
+                    if sup is not None:
+                        sup.discard_attachment(sha256)
+                except Exception:  # noqa: BLE001 - la copia caduca sola
+                    pass
+            threading.Thread(target=work, daemon=True).start()
+
+        def submit_task(self, text: str, wait: int, delivery: str = "gmail_draft",
+                        attachments: list | None = None) -> None:
             def go():
                 from core.supervisor import SupervisorError
                 if self.sup is None:
@@ -217,7 +256,7 @@ def _make_controller():
                     return
                 try:
                     mark = self.sup.mark()
-                    self.sup.submit_task(text, delivery)
+                    self.sup.submit_task(text, delivery, *([attachments] if attachments else []))
                     kind, body = self.sup.wait_any(
                         ("pending_added", "task_failed", "proposal_rejected", "task_refused"),
                         since=mark, timeout=wait)
@@ -261,7 +300,7 @@ def _make_controller():
             self._run(go, wait=True)
 
         def submit_manual(self, to: str, subject: str, body: str,
-                          delivery: str = "gmail_draft") -> None:
+                          delivery: str = "gmail_draft", attachments: list | None = None) -> None:
             def go():
                 from core.supervisor import SupervisorError
                 if self.sup is None:
@@ -269,7 +308,8 @@ def _make_controller():
                     return
                 try:
                     mark = self.sup.mark()
-                    self.sup.submit_manual(to, subject, body, delivery)
+                    self.sup.submit_manual(to, subject, body, delivery,
+                                           *([attachments] if attachments else []))
                     kind, res = self.sup.wait_any(("pending_added", "manual_rejected"),
                                                   since=mark, timeout=20)
                     res, sched = dict(res), None
@@ -469,7 +509,11 @@ def build(argv: list[str], starter=None, provider_service=None):
     if win.task_page is not None:
         tp = win.task_page
         tp.submit.connect(lambda text: ctl.submit_task(
-            text, task_info(provider_service)[1], settings.delivery()))
+            text, task_info(provider_service)[1], settings.delivery(), tp.attachments()))
+        tp.attach_stage.connect(lambda path: ctl.stage_attachment(path, tp.TAG))
+        tp.attach_discard.connect(ctl.discard_attachment)
+        ctl.attachment_staged.connect(tp.on_attachment_staged)
+        ctl.attachment_failed.connect(tp.on_attachment_failed)
         tp.approve.connect(ctl.approve)
         tp.reject.connect(ctl.reject)
         tp.undo.connect(ctl.undo_auto_send)
@@ -479,7 +523,12 @@ def build(argv: list[str], starter=None, provider_service=None):
     if win.manual_page is not None:
         mp = win.manual_page
         mp.manual_submit.connect(
-            lambda to, subject, body: ctl.submit_manual(to, subject, body, settings.delivery()))
+            lambda to, subject, body: ctl.submit_manual(
+                to, subject, body, settings.delivery(), mp.attachments()))
+        mp.attach_stage.connect(lambda path: ctl.stage_attachment(path, mp.TAG))
+        mp.attach_discard.connect(ctl.discard_attachment)
+        ctl.attachment_staged.connect(mp.on_attachment_staged)
+        ctl.attachment_failed.connect(mp.on_attachment_failed)
         mp.approve.connect(ctl.approve)
         mp.reject.connect(ctl.reject)
         mp.undo.connect(ctl.undo_auto_send)

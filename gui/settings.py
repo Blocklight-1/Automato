@@ -151,6 +151,25 @@ class Settings:
         self._audit().write("policy_sending_changed", before=before, after=after)
         return True
 
+    # ------------------------------------------------------------ adjuntos (paso 5)
+    def attachments(self) -> dict:
+        return permissions.load_policy(self._policy_file()).attachments
+
+    def set_attachments(self, **changes) -> bool:
+        """Permitir adjuntos, ZIP y envío automático con adjuntos (todo apagado por
+        defecto). Se aplica en el siguiente correo. La auditoría guarda solo qué
+        interruptores cambiaron. Devuelve True si cambió algo."""
+        try:
+            before, after = permissions.set_attachments(self._policy_file(), **changes)
+        except v.ValidationError as e:
+            raise SettingsError(f"Valor no válido ({e.code}).") from None
+        changed = {k: {"before": before[k], "after": after[k]}
+                   for k in after if after[k] != before.get(k)}
+        if not changed:
+            return False
+        self._audit().write("policy_attachments_changed", changed=changed)
+        return True
+
     # ------------------------------------------------------------ tus datos (paso 4a)
     def profile(self) -> dict:
         return permissions.load_policy(self._policy_file()).profile

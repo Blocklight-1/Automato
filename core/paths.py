@@ -70,12 +70,17 @@ class DataPaths:
         return self.root / "connector"
 
     @property
+    def attachments_dir(self) -> Path:
+        # Paso 5: copias congeladas de los adjuntos (<sha256>), de corta vida.
+        return self.root / "attachments"
+
+    @property
     def policy_file(self) -> Path:
         return self.config_dir / "policy.json"
 
     def all_dirs(self) -> list[Path]:
         return [self.root, self.audit_dir, self.config_dir, self.state_dir,
-                self.logs_dir, self.connector_dir]
+                self.logs_dir, self.connector_dir, self.attachments_dir]
 
 
 def production_data() -> DataPaths:

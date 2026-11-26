@@ -61,6 +61,8 @@ CLIPBOARD_NOTE = ("El historial del portapapeles de Windows (Win+V) no se puede 
                   "desde Automato.")
 SAVED = "Guardado. Se aplica en el siguiente correo."
 LIMITS_NOTE = "Un error podría enviar muchos correos antes de que lo veas."
+ATTACH_TYPES = "Se admiten PDF, JPG, PNG, TXT, CSV, DOCX, XLSX y PPTX, sin macros."
+ATTACH_MB = 25
 AUTO_ALL_LINE = "Modo sin aprobación activo: se envía sin que lo revises."
 
 
@@ -455,12 +457,25 @@ class SettingsPage(QWidget):
 
     def _build_attachments(self) -> None:
         self._section("Archivos adjuntos",
-                      "Ni Gmail ni Outlook en el navegador, ni el programa de correo, admiten "
-                      "adjuntos desde un enlace.")
+                      "Solo funcionan con la vía «Borrador en Gmail». Con las otras vías, "
+                      "adjunta el archivo a mano en tu correo antes de pulsar Enviar.")
         self.attachments = QCheckBox("Permitir adjuntos")
-        self.attachments.setEnabled(False)
-        self._option(self.attachments, "Llegará con la conexión a Gmail (Fase 4). Mientras "
-                     "tanto, adjunta el archivo en Gmail antes de pulsar Enviar.")
+        self._option(self.attachments, "Eliges tú cada archivo: la IA nunca lo ve. Apagado por "
+                     "defecto.")
+        self.att_zip = QCheckBox("Permitir archivos ZIP")
+        self._option(self.att_zip, "Sin contraseña, sin programas dentro y sin otros archivos "
+                     "comprimidos.")
+        self.att_auto = QCheckBox("Los correos con adjuntos pueden enviarse solos en los modos "
+                                  "automáticos")
+        self._option(self.att_auto, "Si está apagado, un correo con adjuntos espera siempre tu "
+                     "aprobación.")
+        self.att_types = label("", "muted", wrap=True)
+        self.v.addWidget(self.att_types)
+        self.attachments.clicked.connect(
+            lambda on: self._save_attachments(enabled=bool(on)))
+        self.att_zip.clicked.connect(lambda on: self._save_attachments(allow_zip=bool(on)))
+        self.att_auto.clicked.connect(
+            lambda on: self._save_attachments(allow_auto_send=bool(on)))
 
     def _build_audit(self) -> None:
         self._section("Registro de seguridad",
@@ -508,6 +523,7 @@ class SettingsPage(QWidget):
         self.via_buttons[ui["delivery"]].setChecked(True)
         self.reload_sending()
         self.reload_profile()
+        self.reload_attachments()
         self.show_adv.blockSignals(True)
         self.show_adv.setChecked(ui["show_advanced"])
         self.show_adv.blockSignals(False)
@@ -725,6 +741,36 @@ class SettingsPage(QWidget):
             self.fail(str(e))
             return
         self._save_sending(paused=not paused)
+
+    # ------------------------------------------------------------ adjuntos
+    def reload_attachments(self) -> None:
+        try:
+            a = self.settings.attachments()
+        except Exception as e:  # noqa: BLE001 - política ilegible
+            for w in (self.attachments, self.att_zip, self.att_auto):
+                w.setEnabled(False)
+            self.fail(f"No se pudo leer la política de seguridad ({e}).")
+            return
+        for box, key in ((self.attachments, "enabled"), (self.att_zip, "allow_zip"),
+                         (self.att_auto, "allow_auto_send")):
+            box.blockSignals(True)
+            box.setChecked(a[key])
+            box.blockSignals(False)
+        self.attachments.setEnabled(True)
+        self.att_zip.setEnabled(a["enabled"])
+        self.att_auto.setEnabled(a["enabled"])
+        self.att_types.setText(ATTACH_TYPES + (" También ZIP." if a["allow_zip"] else "") +
+                               f" Hasta {ATTACH_MB} MB en total.")
+
+    def _save_attachments(self, **changes) -> None:
+        try:
+            changed = self.settings.set_attachments(**changes)
+        except SettingsError as e:
+            self.reload_attachments()
+            self.fail(str(e))
+            return
+        self.reload_attachments()
+        self.say(SAVED if changed else "No había cambios que guardar.")
 
     # ------------------------------------------------------------ tus datos
     def reload_profile(self) -> None:

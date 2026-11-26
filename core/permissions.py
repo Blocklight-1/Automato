@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from common.ipc import canonical_dumps, strict_loads
+from core import attachments as att
 from core import compose_links
 from core import validation as v
 
@@ -58,6 +59,11 @@ SENDING_DEFAULTS = {"mode": "draft", "max_per_hour": 10, "max_per_day": 50,
 PROFILE_FIELDS = ("name", "company", "role")
 PROFILE_DEFAULTS = {"fill_placeholders": False, "name": "", "company": "", "role": ""}
 
+# Adjuntos (paso 5). Opcionales y desactivados por defecto. allow_zip: ZIP
+# permitido; allow_auto_send: un correo con adjuntos puede salir solo en los
+# modos automáticos (por defecto, espera siempre la aprobación).
+ATTACHMENTS_DEFAULTS = {"enabled": False, "allow_zip": False, "allow_auto_send": False}
+
 OPERATIONS: dict[str, OperationSpec] = {
     "gmail.create_draft": OperationSpec(
         name="gmail.create_draft",
@@ -66,7 +72,8 @@ OPERATIONS: dict[str, OperationSpec] = {
             "to": v.Str(min_len=3, max_len=254),
             "subject": v.Str(min_len=1, max_len=200),
             "body": v.Str(min_len=1, max_len=20000, multiline=True),
-        }, optional={"origin": v.Str(min_len=2, max_len=4)}),
+        }, optional={"origin": v.Str(min_len=2, max_len=4),
+                     "attachments": att.ATTACHMENTS_SCHEMA}),
         description="Crear un borrador en Gmail (no se envía).",
     ),
     # Fase 4, paso 3b: ENVIAR. Mismo contenido que el borrador; solo se llega a
@@ -78,7 +85,8 @@ OPERATIONS: dict[str, OperationSpec] = {
             "to": v.Str(min_len=3, max_len=254),
             "subject": v.Str(min_len=1, max_len=200),
             "body": v.Str(min_len=1, max_len=20000, multiline=True),
-        }, optional={"origin": v.Str(min_len=2, max_len=4)}),
+        }, optional={"origin": v.Str(min_len=2, max_len=4),
+                     "attachments": att.ATTACHMENTS_SCHEMA}),
         description="Enviar el correo (solo si el usuario eligió un modo de envío).",
     ),
     # Fase 3, paso 5: abrir el correo ya preparado para que el usuario pulse
@@ -133,6 +141,12 @@ POLICY_SCHEMA = v.Obj(required={
         "company": v.Str(min_len=0, max_len=200),
         "role": v.Str(min_len=0, max_len=200),
     }),
+    # Paso 5. Opcional: si falta, ATTACHMENTS_DEFAULTS.
+    "attachments": v.Obj(required={
+        "enabled": v.Bool(),
+        "allow_zip": v.Bool(),
+        "allow_auto_send": v.Bool(),
+    }),
 })
 
 
@@ -164,6 +178,10 @@ class Policy:
     @property
     def profile(self) -> dict:
         return {**PROFILE_DEFAULTS, **self.data.get("profile", {})}
+
+    @property
+    def attachments(self) -> dict:
+        return {**ATTACHMENTS_DEFAULTS, **self.data.get("attachments", {})}
 
 
 def parse_policy(raw: bytes) -> Policy:
@@ -249,6 +267,25 @@ def set_profile(path: Path, **changes) -> tuple[dict, dict]:
     return before, after
 
 
+def set_attachments(path: Path, **changes) -> tuple[dict, dict]:
+    """Cambia los ajustes de adjuntos. Devuelve (antes, después). Nunca guarda
+    algo inválido."""
+    current = load_policy(path)
+    data = json.loads(json.dumps(current.data))
+    before = current.attachments
+    after = {**before}
+    for k, val in changes.items():
+        if k not in ATTACHMENTS_DEFAULTS:
+            raise v.ValidationError("unknown_attachments_option")
+        if type(val) is not bool:
+            raise v.ValidationError("expected_bool", f"$.attachments.{k}")
+        after[k] = val
+    data["attachments"] = after
+    parse_policy(json.dumps(data).encode())
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    return before, after
+
+
 def add_missing_operations(path: Path) -> list[str]:
     """Añade a la política del usuario las operaciones nuevas de esta versión,
     con sus valores predeterminados. No toca las que ya tiene: si el usuario
@@ -305,6 +342,11 @@ def validate_proposal(operation, args, policy: Policy) -> tuple[dict, list[str]]
             v.check_no_code(normalized[fld], f"$.args.{fld}")
             v.check_links(normalized[fld], allowed_links, f"$.args.{fld}",
                           allow_any_https=any_https)
+        if "attachments" in normalized:
+            # Paso 5: solo metadatos (nombre, tamaño, tipo y huella); el archivo
+            # lo comprueba el conector en su copia congelada.
+            normalized["attachments"] = att.validate_list(normalized["attachments"],
+                                                          policy.attachments)
         warnings = v.content_warnings(normalized["subject"] + "\n" + normalized["body"])
         if operation == "mail.open_compose":
             if normalized["via"] not in compose_links.VIAS:

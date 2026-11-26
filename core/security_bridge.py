@@ -43,6 +43,7 @@ from datetime import date  # noqa: E402
 
 from common.ipc import Channel, ChannelClosed, ProtocolError  # noqa: E402
 from core import approvals, paths, permissions, placeholders, winsec  # noqa: E402
+from core import attachments as att  # noqa: E402
 from core import validation as v  # noqa: E402
 from core.audit_log import KEY_NAME, AuditLog  # noqa: E402
 from core.redaction import redact  # noqa: E402
@@ -84,7 +85,10 @@ WORKER_TASK_FAILED = v.Obj(required={
 # correo preparado para que el usuario pulse Enviar (core/compose_links.py).
 DELIVERIES = ("gmail_draft", "gmail_web", "outlook_web", "mailto")
 CONTROL_SUBMIT = v.Obj(required={"text": v.Str(min_len=1, max_len=20000, multiline=True)},
-                       optional={"delivery": v.Str(min_len=1, max_len=32)})
+                       optional={"delivery": v.Str(min_len=1, max_len=32),
+                                 # Paso 5: adjuntos elegidos por el USUARIO (solo
+                                 # metadatos); la IA nunca los ve.
+                                 "attachments": att.ATTACHMENTS_SCHEMA})
 # Correo escrito por el usuario (sin IA). Pasa por la misma validación que una
 # propuesta de la IA (permissions.validate_proposal) y por la misma aprobación.
 CONTROL_MANUAL = v.Obj(required={"operation": v.Str(min_len=1, max_len=64),
@@ -488,10 +492,16 @@ class Bridge:
         if "origin" in body["args"]:
             reject("origin_not_allowed")
             return
+        # Paso 5: los adjuntos solo los elige el usuario, al hacer la petición.
+        if "attachments" in body["args"]:
+            reject("attachments_not_allowed_for_ai")
+            return
         body = {**body, "args": {**body["args"], "origin": "ai"}}
         # Paso 4a: el Bridge rellena [TU NOMBRE], [EMPRESA]... con los datos del
         # usuario ANTES de validar: los filtros y el hash cubren el texto final.
         filled_args, filled = placeholders.fill(body["args"], self.policy.profile)
+        if task.get("attachments"):
+            filled_args = {**filled_args, "attachments": task["attachments"]}
         body = {**body, "args": filled_args}
         task["proposals"] += 1
         if task["proposals"] > self.policy.limits["max_proposals_per_task"]:
@@ -555,7 +565,8 @@ class Bridge:
                 self.spawn_worker()
             elif msg_type == "submit_task":
                 v.check(CONTROL_SUBMIT, body)
-                self.submit_task(body["text"], self._delivery(body))
+                self.submit_task(body["text"], self._delivery(body),
+                                 body.get("attachments"))
             elif msg_type == "submit_manual":
                 v.check(CONTROL_MANUAL, body)
                 self.submit_manual(body, self._delivery(body))
@@ -610,6 +621,9 @@ class Bridge:
         aprobarlo (y el conector no sabría abrirlo)."""
         if canonical["operation"] != "gmail.create_draft":
             return canonical, warnings
+        if "attachments" in canonical["args"] and delivery != "gmail_draft":
+            # Ningún enlace de redacción (mailto, correo web) admite adjuntos.
+            raise v.ValidationError("attachments_need_gmail", "$.args.attachments")
         if delivery == "gmail_draft":
             # Fase 4, paso 3b: con un modo de envío elegido por el usuario, el
             # correo se ENVÍA en lugar de quedar como borrador.
@@ -638,12 +652,22 @@ class Bridge:
             self.audit.write("policy_reloaded", policy_sha256=new.sha256)
         self.policy = new
 
-    def submit_task(self, text: str, delivery: str = "gmail_draft") -> None:
+    def submit_task(self, text: str, delivery: str = "gmail_draft",
+                    attachments: list | None = None) -> None:
         self.refresh_policy()
         text = v.normalize_text(text)
         if len(text) > self.policy.limits["max_task_chars"]:
             self.notify("task_refused", code="task_too_long")
             return
+        if attachments:
+            try:
+                attachments = att.validate_list(attachments, self.policy.attachments)
+                if delivery != "gmail_draft":
+                    raise v.ValidationError("attachments_need_gmail", "$.attachments")
+            except v.ValidationError as e:
+                self.audit.write("task_refused", code=e.code)
+                self.notify("task_refused", code=e.code)
+                return
         w = self.worker
         if not w or not w.greeted:
             self.notify("task_refused", code="worker_unavailable")
@@ -651,14 +675,15 @@ class Bridge:
         task_id = secrets.token_hex(16)
         self.tasks[task_id] = {"gen": w.gen, "proposals": 0, "issued": time.monotonic(),
                                "text": text, "llm_calls": 0, "llm_busy": False,
-                               "delivery": delivery}
+                               "delivery": delivery, "attachments": attachments or []}
         try:
             w.channel.send("task", {"task_id": task_id, "text": text})
         except (ChannelClosed, ProtocolError):
             self.tasks.pop(task_id, None)
             self.notify("task_refused", code="worker_unavailable")
             return
-        self.audit.write("task_submitted", task_id=task_id, chars=len(text), gen=w.gen)
+        self.audit.write("task_submitted", task_id=task_id, chars=len(text), gen=w.gen,
+                         attachments=len(attachments or []))
         self.notify("task_accepted", task_id=task_id)
 
     def submit_manual(self, body: dict, delivery: str = "gmail_draft") -> None:

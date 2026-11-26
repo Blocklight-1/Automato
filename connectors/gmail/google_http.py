@@ -127,8 +127,9 @@ class GoogleClient:
         return url
 
     def _send(self, method: str, url: str, data: bytes | None, ctype: str | None,
-              bearer: str | None) -> dict:
-        if data is not None and len(data) > self.max_request:
+              bearer: str | None, *, max_request: int | None = None,
+              timeout: int | None = None) -> dict:
+        if data is not None and len(data) > (max_request or self.max_request):
             raise GoogleError("request_too_large")
         req = urllib.request.Request(url, data=data, method=method)
         req.add_header("Accept", "application/json")
@@ -138,7 +139,7 @@ class GoogleClient:
             REGISTRY.register(bearer)
             req.add_header("Authorization", f"Bearer {bearer}")
         try:
-            with self._opener.open(req, timeout=self.timeout) as resp:
+            with self._opener.open(req, timeout=timeout or self.timeout) as resp:
                 raw = resp.read(self.max_response + 1)
                 rtype = resp.headers.get("Content-Type", "")
         except GoogleError:
@@ -188,6 +189,15 @@ class GoogleClient:
 
     def get_json(self, target: str, path: str, *, bearer: str) -> dict:
         return self._send("GET", self._url(target, path, None), None, None, bearer)
+
+    def post_media(self, target: str, path: str, data: bytes, ctype: str, *, bearer: str,
+                   query: dict | None = None, max_request: int, timeout: int) -> dict:
+        """POST con el cuerpo tal cual (subida "media" de Gmail, paso 5). El
+        tamaño máximo y el tiempo los fija quien llama, para esta petición."""
+        if type(data) is not bytes or ctype not in ("message/rfc822",):
+            raise GoogleError("bad_media")
+        return self._send("POST", self._url(target, path, query), data, ctype, bearer,
+                          max_request=max_request, timeout=timeout)
 
     def post_json(self, target: str, path: str, body: dict, *, bearer: str,
                   query: dict | None = None) -> dict:

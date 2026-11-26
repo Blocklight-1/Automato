@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (QFormLayout, QFrame, QHBoxLayout, QPlainTextEdit,
 from core import compose_links
 from core.result_texts import gui_text
 from gui import theme
+from gui.attachments_box import (ATTACHMENT_ERRORS, BUSY_TEXT, NOTE_AI, AttachmentsBox,
+                                 human_size)
 from gui.widgets import SendingLine, label
 
 APPROVE_DELAY = 3          # segundos con el botón de aprobar bloqueado
@@ -41,6 +43,9 @@ LATE_TEXT = "Demasiado tarde: ya se está enviando"
 FILLED_NAMES = {"name": "nombre", "company": "empresa", "role": "cargo"}
 # Resultados en los que no se sabe si el correo salió: no se ofrece repetir.
 UNCERTAIN = frozenset({"gmail_unavailable", "gmail_send_uncertain"})
+
+# Tras estos fallos la copia congelada ya no vale: hay que volver a adjuntar.
+RESET_ATTACHMENTS = frozenset({"attachment_missing", "attachment_mismatch"})
 
 NOTHING = {"gmail.send": "No se ha enviado nada.",
            "mail.open_compose": "No se ha abierto nada."}
@@ -63,8 +68,21 @@ def review_form(p: dict) -> str:
     return "approve"
 
 
+def count_text(n: int) -> str:
+    return "1 adjunto" if n == 1 else f"{n} adjuntos"
+
+
 def describe(p: dict, auto: bool = False) -> str:
     """Qué hará exactamente la aprobación, en palabras del usuario."""
+    atts = p["args"].get("attachments")
+    n = len(atts) if isinstance(atts, list) else 0
+    if n and p["operation"] == "gmail.create_draft":
+        return f"Crear un borrador en Gmail con {count_text(n)}. No se envía nada."
+    if n and p["operation"] == "gmail.send":
+        if auto:
+            return OPERATION_AUTO + f" Lleva {count_text(n)}."
+        return ("Enviar este correo desde tu cuenta de Gmail, con " + count_text(n) +
+                ". No se puede deshacer.")
     if auto and p["operation"] == "gmail.send":
         return OPERATION_AUTO
     if p["operation"] == "mail.open_compose":
@@ -124,6 +142,17 @@ TASK_ERRORS = {
                              "seguridad se ha descartado: no se ha enviado nada.",
     "bad_delivery": "La opción para abrir el correo no es válida. Revísala en Ajustes.",
 }
+TASK_ERRORS.update(ATTACHMENT_ERRORS)
+
+
+def attachment_lines(atts) -> str:
+    """Una entrada por adjunto para "Lo que apruebas". Texto plano: el nombre del
+    archivo es un dato no fiable."""
+    out = []
+    for a in atts if isinstance(atts, list) else []:
+        out.append(f"{a['name']}\n{human_size(a['size'])} · {str(a['type']).upper()} · "
+                   f"huella {a['sha256'][:12]}")
+    return "\n\n".join(out)
 
 WARNINGS = {
     "possible_prompt_injection": "El texto contiene frases típicas para manipular a la IA "
@@ -167,6 +196,8 @@ class TaskPage(QWidget):
     approve = Signal(str)         # proposal_id
     reject = Signal(str)          # proposal_id
     undo = Signal(str)            # proposal_id: Deshacer un envío programado
+    attach_stage = Signal(str)    # ruta de un archivo que el usuario quiere adjuntar
+    attach_discard = Signal(str)  # huella de un adjunto que quitó
 
     TITLE = "Pedir un correo a la IA"
     REVIEW_TITLE = "Revisa el borrador"
@@ -181,6 +212,8 @@ class TaskPage(QWidget):
     AGAIN = "Pedir otro correo"
     ASKED = "Tu petición"
     BACK = "Volver a mi petición"
+    TAG = "task"                  # a qué pantalla responde el controlador al preparar adjuntos
+    ATTACH_NOTE = NOTE_AI
 
     def __init__(self, info, tokens: dict, settings=None):
         """`info()` devuelve (texto del proveedor activo o None, espera máxima en s)."""
@@ -191,6 +224,7 @@ class TaskPage(QWidget):
         self.undo_state: str | None = None      # None | "pending" | "late"
         self.result_ctx = {"op": "gmail.create_draft", "auto": False}
         self.proposal: dict | None = None
+        self.reset_attachments = False
         self.started_at = 0.0
         self.wait_max = 0
         v = QVBoxLayout(self)
@@ -204,6 +238,7 @@ class TaskPage(QWidget):
         v.addWidget(self.title)
         self.sending_line = SendingLine(settings, only_auto=True)
         v.addWidget(self.sending_line)
+        self.settings = settings
         self.stack = QStackedWidget()
         v.addWidget(self.stack, 1)
         self.stack.addWidget(self._build_compose())
@@ -251,6 +286,7 @@ class TaskPage(QWidget):
         w2.setMaximumWidth(760)
         w2.setLayout(row)
         v.addWidget(w2)
+        v.addWidget(self._make_attachments())
         brow = QHBoxLayout()
         self.send_btn = QPushButton("Pedir borrador")
         self.send_btn.clicked.connect(self._send)
@@ -259,6 +295,24 @@ class TaskPage(QWidget):
         v.addLayout(brow)
         v.addStretch(1)
         return w
+
+    def _make_attachments(self) -> AttachmentsBox:
+        box = self.att_box = AttachmentsBox(self.settings, self.ATTACH_NOTE)
+        box.stage_requested.connect(self.attach_stage)
+        box.discard_requested.connect(self.attach_discard)
+        return box
+
+    def attachments(self) -> list[dict]:
+        """Metadatos de los adjuntos elegidos, para enviarlos con la petición."""
+        return self.att_box.current()
+
+    def on_attachment_staged(self, tag: str, path: str, meta: dict) -> None:
+        if tag == self.TAG:
+            self.att_box.on_staged(path, meta)
+
+    def on_attachment_failed(self, tag: str, path: str, code: str) -> None:
+        if tag == self.TAG:
+            self.att_box.on_failed(path, code)
 
     def _build_working(self) -> QWidget:
         w = QWidget()
@@ -342,6 +396,10 @@ class TaskPage(QWidget):
         cv.addWidget(self.a_origin)
         self.a_filled = label("", "note", wrap=True)
         cv.addWidget(self.a_filled)
+        self.a_att_head = label("Adjuntos", "key")
+        cv.addWidget(self.a_att_head)
+        self.a_att = label("", wrap=True)
+        cv.addWidget(self.a_att)
         cv.addSpacing(6)
         cv.addWidget(label("Huella del contenido", "key"))
         self.a_sha = label("")
@@ -393,7 +451,7 @@ class TaskPage(QWidget):
         again.clicked.connect(lambda: self.show_compose(keep_text=False))
         self.retry_btn = QPushButton(self.BACK)
         self.retry_btn.setProperty("variant", "quiet")
-        self.retry_btn.clicked.connect(lambda: self.show_compose(keep_text=True))
+        self.retry_btn.clicked.connect(self._back)
         row.addWidget(again)
         row.addWidget(self.retry_btn)
         row.addStretch(1)
@@ -414,6 +472,7 @@ class TaskPage(QWidget):
         self.proposal = None
         if not keep_text:
             self.task.clear()
+            self.att_box.clear(discard=True)
         self.title.setText(self.TITLE)
         self.error.setText(error or "")
         self.error.setVisible(bool(error))
@@ -422,6 +481,7 @@ class TaskPage(QWidget):
         self.task.setFocus()
 
     def refresh_info(self) -> None:
+        self.att_box.refresh()
         who, wait = self.info()
         self.wait_max = wait
         if who:
@@ -480,6 +540,10 @@ class TaskPage(QWidget):
         self.a_filled.setText("Rellenado con tus datos (" + ", ".join(names) + ")"
                               if names else "")
         self.a_filled.setVisible(bool(names))
+        atts = attachment_lines(args.get("attachments"))
+        self.a_att.setText(atts)
+        self.a_att_head.setVisible(bool(atts))
+        self.a_att.setVisible(bool(atts))
         self.a_sha.setText(p["sha256"][:16])
         self.a_expires.setVisible(not auto)
         self.a_count.setVisible(auto)
@@ -559,6 +623,7 @@ class TaskPage(QWidget):
                 self.show_done("Hecho", gui_text(code) or f"Operación completada ({code}).")
             return
         code = code or kind
+        self.reset_attachments = code in RESET_ATTACHMENTS
         text = gui_text(code)
         if code in UNCERTAIN:
             self.show_done("Resultado incierto", text)       # sin "Volver": evita duplicarlo
@@ -579,10 +644,20 @@ class TaskPage(QWidget):
             self.a_count.setText(LATE_TEXT)
 
     # ------------------------------------------------------------ acciones
+    def _back(self) -> None:
+        """"Volver": se conserva lo escrito y los adjuntos, salvo si su copia ya no vale."""
+        if self.reset_attachments:
+            self.reset_attachments = False
+            self.att_box.clear(discard=True)
+        self.show_compose(keep_text=True)
+
     def _send(self) -> None:
         text = self.task.toPlainText().strip()
         if not text:
             self.show_compose(error="Escribe primero qué correo necesitas.")
+            return
+        if self.att_box.busy():
+            self.show_compose(error=BUSY_TEXT)
             return
         self.show_working(text)
         self.submit.emit(text)

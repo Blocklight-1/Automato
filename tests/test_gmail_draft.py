@@ -163,7 +163,7 @@ class DraftTests(unittest.TestCase):
     def test_audit_has_hash_not_id_or_content(self):
         self.backend.execute("gmail.create_draft", self.args())
         created = [f for e, f in self.events if e == "gmail_draft_created"][0]
-        self.assertEqual(set(created), {"draft_sha256", "bytes"})
+        self.assertEqual(set(created), {"draft_sha256", "bytes", "attachments"})
         text = json.dumps(self.events, ensure_ascii=False)
         self.assertNotIn("ana@example.com", text)
         self.assertNotIn("Reunión", text)

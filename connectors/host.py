@@ -194,7 +194,9 @@ class ConnectorHost:
         if body["operation"] == "gmail.send":
             # Paso 3b: reglas del envío con la política guardada por el usuario.
             sending = policy.sending
-            code = send_rule(sending, canonical["args"].get("origin", "ai"), warnings, auto)
+            code = send_rule(sending, canonical["args"].get("origin", "ai"), warnings, auto,
+                             attachments=bool(canonical["args"].get("attachments")),
+                             auto_attachments=policy.attachments["allow_auto_send"])
             if code:
                 return code, {}
             if not self.used.consume(body["proposal_id"], body["expires"]):
@@ -271,7 +273,10 @@ def main() -> int:
     def audit(event, **f):
         holder["host"].audit.write(event, **f)
     account = GmailAccount(GoogleClient(), secrets_store, audit)
-    host = ConnectorHost(args, CompositeBackend(GmailBackend(account, audit), ComposeBackend()),
+    from core import attachments as att
+    store = att.Store(paths.DataPaths(Path(args.data_root)).attachments_dir)
+    host = ConnectorHost(args, CompositeBackend(GmailBackend(account, audit, store),
+                                                ComposeBackend()),
                          key, account=account)
     holder["host"] = host
     account.load()

@@ -11,6 +11,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (QFormLayout, QFrame, QHBoxLayout, QLineEdit, QPushButton,
                                QVBoxLayout, QWidget)
 
+from gui.attachments_box import BUSY_TEXT
 from gui.task_page import TaskPage, _sheet_text
 from gui.widgets import label
 
@@ -32,6 +33,8 @@ class ManualPage(TaskPage):
     AGAIN = "Escribir otro correo"
     BACK = "Volver a mi correo"
     ASKED = "Tu correo"
+    TAG = "manual"
+    ATTACH_NOTE = ""
 
     def __init__(self, tokens: dict, settings=None):
         super().__init__(lambda: (None, 0), tokens, settings)
@@ -86,6 +89,7 @@ class ManualPage(TaskPage):
         self.m_body.setMinimumHeight(220)
         sv.addWidget(self.m_body, 1)
         v.addWidget(self.compose_sheet, 1)
+        v.addWidget(self._make_attachments())
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         self.send_btn = QPushButton("Revisar y aprobar")
@@ -107,6 +111,7 @@ class ManualPage(TaskPage):
         return w
 
     def refresh_info(self) -> None:
+        self.att_box.refresh()
         self._on_task_changed()
 
     def show_compose(self, keep_text: bool = True, error: str | None = None) -> None:
@@ -128,6 +133,9 @@ class ManualPage(TaskPage):
         body = self.m_body.toPlainText()
         if not (to and subject and body.strip()):
             self.show_compose(error="Rellena el destinatario, el asunto y el texto.")
+            return
+        if self.att_box.busy():
+            self.show_compose(error=BUSY_TEXT)
             return
         self.wait_max = 20
         self.show_working("Para: " + to + "\nAsunto: " + subject)

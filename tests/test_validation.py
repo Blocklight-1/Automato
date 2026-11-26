@@ -24,9 +24,14 @@ class ProposalTests(unittest.TestCase):
     # --- campos y estructura
     def test_unexpected_fields(self):
         for extra in ({"cc": "x@example.com"}, {"bcc": "x@example.com"},
-                      {"send": True}, {"approved": True}, {"attachments": []}):
+                      {"send": True}, {"approved": True}, {"attachment": "x"}):
             with self.subTest(extra=extra):
                 self.rejects("unexpected_field", **extra)
+
+    def test_attachments_disabled_by_default(self):
+        meta = {"name": "a.pdf", "size": 10, "type": "pdf", "sha256": "a" * 64}
+        self.rejects("attachments_disabled", attachments=[meta])
+        self.rejects("bad_length", attachments=[])
 
     def test_missing_field(self):
         args = valid_args()

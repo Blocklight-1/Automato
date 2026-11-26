@@ -4,7 +4,7 @@ Plataforma de automatización con IA cuya prioridad es la seguridad. La IA solo 
 
 **Estado: Fase 4 en curso (conector de Gmail).**
 - Terminado: la interfaz gráfica, los proveedores de IA, el correo manual, la cuenta de Gmail (borradores y envío) y los modos de envío.
-- Pendiente: los adjuntos y el cierre de la fase.
+- Terminado también: los adjuntos (vía "Borrador en Gmail"). Pendiente: el cierre de la fase.
 
 ## Requisitos
 
@@ -40,7 +40,7 @@ Muestra la lista de comandos: comprobación del sistema, auditoría, proveedores
 python -I run_tests.py
 ```
 
-Ejecuta las pruebas (423 en el paso 4e).
+Ejecuta las pruebas (473 en el paso 5).
 
 ## ⚠️ Modos de envío
 

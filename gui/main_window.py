@@ -273,6 +273,9 @@ class MainWindow(QMainWindow):
         # Al entrar en "Pedir a la IA", refrescar qué proveedor redacta.
         if self.task_page is not None and self.stack.widget(row) is self.task_page                 and self.task_page.stack.currentIndex() == 0:
             self.task_page.refresh_info()
+        if self.manual_page is not None and w is self.manual_page \
+                and self.manual_page.stack.currentIndex() == 0:
+            self.manual_page.refresh_info()
 
     # ------------------------------------------------------------ cierre
     def set_close_hooks(self, scheduled, cancel, in_flight) -> None:

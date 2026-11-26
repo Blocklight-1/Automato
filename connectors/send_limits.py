@@ -7,7 +7,9 @@ aquí se vuelve a comprobar, con la política que el usuario tiene guardada:
 * Si la aprobación es AUTOMÁTICA (lo indica la firma del Supervisor):
   - el modo debe ser auto_all, o auto_manual y el correo escrito por el usuario;
   - el correo no puede llevar avisos de los filtros (decisión del usuario);
-  - los envíos no pueden estar en pausa.
+  - los envíos no pueden estar en pausa;
+  - con adjuntos, solo si el usuario lo permitió en Ajustes (paso 5; por
+    defecto, un correo con adjuntos espera siempre la aprobación).
 * Límites por hora y por día (0 = sin límite), con un registro persistente de
   envíos. Cuenta cada INTENTO de envío autorizado, haya salido o no: es la
   opción conservadora.
@@ -22,7 +24,8 @@ HOUR = 3600
 DAY = 86400
 
 
-def send_rule(sending: dict, origin: str, warnings: list, auto: bool) -> str | None:
+def send_rule(sending: dict, origin: str, warnings: list, auto: bool, *,
+              attachments: bool = False, auto_attachments: bool = False) -> str | None:
     """Devuelve None si se puede enviar, o el código del motivo."""
     mode = sending["mode"]
     if mode == "draft":
@@ -36,6 +39,8 @@ def send_rule(sending: dict, origin: str, warnings: list, auto: bool) -> str | N
             return "auto_not_allowed"
         if warnings:
             return "auto_with_warnings"
+        if attachments and not auto_attachments:
+            return "auto_with_attachments"
         if sending["paused"]:
             return "sending_paused"
     return None

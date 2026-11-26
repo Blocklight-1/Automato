@@ -29,6 +29,15 @@ DRAFT_RESULTS = {
     "send_disabled": "El modo de envío es 'borrador': no se ha enviado nada.",
     "auto_not_allowed": "El modo de envío no permite enviar este correo sin aprobación.",
     "auto_with_warnings": "El correo lleva avisos: no se envía sin tu aprobación.",
+    "auto_with_attachments": "El correo lleva adjuntos: no se envía sin tu aprobación "
+                             "(puedes cambiarlo en Ajustes).",
+    # Adjuntos (paso 5)
+    "attachment_missing": "No se encontró la copia del adjunto: no se ha creado ni "
+                          "enviado nada. Vuelve a adjuntarlo.",
+    "attachment_mismatch": "El adjunto no coincide con el que aprobaste: por seguridad no "
+                           "se ha creado ni enviado nada.",
+    "message_too_large": "El correo con sus adjuntos es demasiado grande para Gmail: no se "
+                         "ha creado ni enviado nada.",
     "sending_paused": "Los envíos automáticos están en pausa: no se ha enviado nada.",
     "hourly_send_limit": "Se ha alcanzado tu límite de envíos por hora: no se ha enviado nada.",
     "daily_send_limit": "Se ha alcanzado tu límite de envíos por día: no se ha enviado nada.",

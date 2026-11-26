@@ -19,6 +19,10 @@ SEGURIDAD:
   se reintenta: el borrador podría existir ya, o el correo haber salido, y se
   duplicaría.
 * Resultado: un código. En la auditoría, solo el hash del id del borrador.
+* Adjuntos (paso 5): el conector lee la copia congelada por su huella (nunca
+  una ruta) y comprueba tamaño, huella y tipo antes de construir el correo.
+  Con adjuntos, el correo se sube con uploadType=media (message/rfc822) a la
+  versión /upload de la MISMA ruta.
 """
 from __future__ import annotations
 
@@ -31,6 +35,7 @@ from email.policy import SMTP
 from connectors.base import Backend
 from connectors.gmail.google_http import GoogleError
 from connectors.gmail.oauth import OAuthError
+from core import attachments as att
 from core import validation as v
 
 DRAFTS_PATH = "/gmail/v1/users/me/drafts"
@@ -40,6 +45,12 @@ _DRAFT_ID = re.compile(r"[A-Za-z0-9_\-]{1,128}")
 _HEADER_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f\x85  ]")
 MAX_SUBJECT = 200
 MAX_BODY = 20000
+# Subida con adjuntos: 25 MB de archivos en base64 (~33,4 MB) más el texto.
+# El máximo de la API no consta en el texto leído de la documentación: se
+# comprueba en la prueba real (docs/PHASE4_PLAN.md, paso 5).
+UPLOAD_PREFIX = "/upload"
+MAX_UPLOAD_BYTES = 35 * 1024 * 1024
+UPLOAD_TIMEOUT = 300
 
 # Códigos de GoogleError que dejan el resultado INCIERTO (el borrador podría
 # haberse creado): no se reintenta y se avisa de revisar Borradores.
@@ -51,8 +62,10 @@ class UnsafeContent(Exception):
     pass
 
 
-def build_mime(to: str, subject: str, body: str) -> bytes:
-    """Correo en RFC 5322 con solo To, Subject y el cuerpo en texto plano UTF-8."""
+def build_mime(to: str, subject: str, body: str,
+               files: list[tuple[dict, bytes]] | None = None) -> bytes:
+    """Correo en RFC 5322 con solo To, Subject, el cuerpo en texto plano UTF-8
+    y, si los hay, los adjuntos ya comprobados (metadatos, contenido)."""
     if not isinstance(to, str) or v.validate_email(to) != to:
         raise UnsafeContent("bad_to")
     if (not isinstance(subject, str) or not 1 <= len(subject) <= MAX_SUBJECT
@@ -64,6 +77,15 @@ def build_mime(to: str, subject: str, body: str) -> bytes:
     msg["To"] = to
     msg["Subject"] = subject
     msg.set_content(body, charset="utf-8")
+    for meta, data in files or []:
+        try:
+            name = att.clean_name(meta["name"])
+        except att.AttachmentError:
+            raise UnsafeContent("bad_attachment_name") from None
+        if name != meta["name"] or meta["type"] not in att.TYPES:
+            raise UnsafeContent("bad_attachment")
+        maintype, subtype = att.TYPES[meta["type"]].split("/", 1)
+        msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
     return msg.as_bytes()
 
 
@@ -71,9 +93,10 @@ class GmailBackend(Backend):
     name = "gmail"
     operations = frozenset({"gmail.create_draft", "gmail.send"})
 
-    def __init__(self, account=None, audit=None):
+    def __init__(self, account=None, audit=None, store: att.Store | None = None):
         self.account = account
         self.audit = audit or (lambda event, **f: None)
+        self.store = store
 
     def execute(self, operation: str, args: dict) -> tuple[bool, str]:
         if operation == "gmail.create_draft":
@@ -84,14 +107,30 @@ class GmailBackend(Backend):
             return False, "operation_not_supported"
         if self.account is None:
             return False, "gmail_not_connected"
+        metas = args.get("attachments") or []
+        files = []
+        for meta in metas:
+            if self.store is None:
+                return False, "attachment_missing"
+            try:
+                files.append((meta, self.store.load(meta)))
+            except att.AttachmentError as e:
+                code = e.code if e.code == "attachment_missing" else "attachment_mismatch"
+                self.audit(f"gmail_{kind}_refused", code=code)
+                return False, code
         try:
-            raw = build_mime(args.get("to"), args.get("subject"), args.get("body"))
+            raw = build_mime(args.get("to"), args.get("subject"), args.get("body"), files)
         except (UnsafeContent, v.ValidationError) as e:
             self.audit(f"gmail_{kind}_refused", code=getattr(e, "code", str(e)))
             return False, "gmail_unsafe_content"
-        encoded = base64.urlsafe_b64encode(raw).decode("ascii")
-        # drafts.create recibe {"message": {"raw"}}; messages.send, {"raw"}.
-        payload = {"message": {"raw": encoded}} if kind == "draft" else {"raw": encoded}
+        if files and len(raw) > MAX_UPLOAD_BYTES:
+            self.audit(f"gmail_{kind}_refused", code="message_too_large")
+            return False, "message_too_large"
+        payload = None
+        if not files:
+            encoded = base64.urlsafe_b64encode(raw).decode("ascii")
+            # drafts.create recibe {"message": {"raw"}}; messages.send, {"raw"}.
+            payload = {"message": {"raw": encoded}} if kind == "draft" else {"raw": encoded}
         uncertain = "gmail_unavailable" if kind == "draft" else "gmail_send_uncertain"
         for attempt in (1, 2):
             try:
@@ -101,7 +140,13 @@ class GmailBackend(Backend):
                     return False, f"gmail_{e.code}"
                 return False, "gmail_auth_failed"
             try:
-                resp = self.account.client.post_json("gmail", path, payload, bearer=token)
+                if files:
+                    resp = self.account.client.post_media(
+                        "gmail", UPLOAD_PREFIX + path, raw, "message/rfc822", bearer=token,
+                        query={"uploadType": "media"}, max_request=MAX_UPLOAD_BYTES,
+                        timeout=UPLOAD_TIMEOUT)
+                else:
+                    resp = self.account.client.post_json("gmail", path, payload, bearer=token)
             except GoogleError as e:
                 if e.code == "unauthorized" and attempt == 1:
                     self.account.invalidate_access()
@@ -110,7 +155,9 @@ class GmailBackend(Backend):
                     self.audit(f"gmail_{kind}_uncertain", code=e.code)
                     return False, uncertain
                 return False, {"forbidden": "gmail_forbidden",
-                               "rate_limited": "gmail_rate_limited"}.get(e.code, "gmail_error")
+                               "rate_limited": "gmail_rate_limited",
+                               "request_too_large": "message_too_large"}.get(e.code,
+                                                                              "gmail_error")
             item_id = resp.get("id")
             if not isinstance(item_id, str) or not _DRAFT_ID.fullmatch(item_id):
                 # Respuesta 200 sin id reconocible: probablemente se creó o envió.
@@ -118,8 +165,10 @@ class GmailBackend(Backend):
                 return False, uncertain
             digest = hashlib.sha256(item_id.encode()).hexdigest()
             if kind == "draft":
-                self.audit("gmail_draft_created", draft_sha256=digest, bytes=len(raw))
+                self.audit("gmail_draft_created", draft_sha256=digest, bytes=len(raw),
+                           attachments=len(files))
                 return True, "draft_created"
-            self.audit("gmail_sent", message_sha256=digest, bytes=len(raw))
+            self.audit("gmail_sent", message_sha256=digest, bytes=len(raw),
+                       attachments=len(files))
             return True, "sent"
         return False, "gmail_auth_failed"
