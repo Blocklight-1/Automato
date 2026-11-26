@@ -23,7 +23,7 @@ from connectors.gmail.backend import GmailBackend
 from connectors.send_limits import SendLog, send_rule
 from core import approvals, permissions, secrets_store
 from core import validation as v
-from core.supervisor import Supervisor
+from core.supervisor import Supervisor, SupervisorError
 from tests.support import LiveSystemTest, new_data_paths, valid_args
 from tests.test_connector import CompromisedBridgeTests
 from tests.test_gmail_draft import DraftTests, FakeGmail
@@ -331,13 +331,46 @@ class AutoScheduleTests(unittest.TestCase):
         self.assertEqual(self.approved, [])
 
     def test_nothing_in_manual_modes_or_drafts(self):
-        for mode, op in (("draft", "gmail.send"), ("approve_send", "gmail.send"),
-                         ("auto_all", "gmail.create_draft")):
-            with self.subTest(mode=mode, op=op):
+        # Paso 4d: un envío en un modo con aprobación se anuncia como tal.
+        for mode in ("draft", "approve_send"):
+            with self.subTest(mode=mode):
+                self.sup.history = []
                 self.policy(mode=mode)
-                self.sup._maybe_auto_send(self.pending(op=op))
+                p = self.pending()
+                self.sup._maybe_auto_send(p)
+                self.assertEqual(self.sup.history,
+                                 [("send_needs_approval", {"proposal_id": p["proposal_id"]})])
+        self.sup.history = []
+        self.policy(mode="auto_all")
+        self.sup._maybe_auto_send(self.pending(op="gmail.create_draft"))
         self.assertEqual(self.sup.history, [])
         self.assertEqual(self.sup._auto, {})
+        self.assertEqual(self.approved, [])
+
+    def test_wait_send_decision_matches_proposal(self):
+        self.sup.bridge_lost = False
+        self.policy(mode="approve_send")
+        other, mine = self.pending(), self.pending()
+        self.sup._maybe_auto_send(other)
+        self.sup._maybe_auto_send(mine)
+        kind, body = Supervisor.wait_send_decision(self.sup, mine["proposal_id"], timeout=1)
+        self.assertEqual((kind, body["proposal_id"]), ("send_needs_approval",
+                                                       mine["proposal_id"]))
+        with self.assertRaises(SupervisorError):
+            Supervisor.wait_send_decision(self.sup, "x" * 32, timeout=0.2)
+
+    def test_scheduled_list_and_wait_result(self):
+        self.sup.bridge_lost = False
+        self.policy(mode="auto_all", undo_seconds=30)
+        p = self.pending(origin="ai")
+        self.sup._maybe_auto_send(p)
+        self.assertEqual(Supervisor.scheduled_auto_sends(self.sup), [p["proposal_id"]])
+        self.assertTrue(Supervisor.cancel_auto_send(self.sup, p["proposal_id"]))
+        self.assertEqual(Supervisor.scheduled_auto_sends(self.sup), [])
+        self.sup.history.append(("executed", {"proposal_id": "otra", "ok": True}))
+        self.sup.history.append(("rejected", {"proposal_id": p["proposal_id"]}))
+        kind, _ = Supervisor.wait_result(self.sup, p["proposal_id"], timeout=1)
+        self.assertEqual(kind, "rejected")
 
 
 # ------------------------------------------------------------------ extremo a extremo

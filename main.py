@@ -133,17 +133,13 @@ def run_task(text: str) -> int:
         # Modos sin aprobación (paso 3b): el Supervisor lo programa con margen para deshacer.
         auto = None
         if sending:
-            from core import permissions
-            mode = permissions.load_policy(paths.production_data().policy_file).sending["mode"]
-            if mode in ("auto_manual", "auto_all"):
-                # El Supervisor publica uno de los dos eventos justo tras la propuesta.
-                auto = sup.wait_any(("auto_send_scheduled", "auto_send_held"), since=mark,
-                                    timeout=10)
+            # El Supervisor publica siempre su decisión justo tras la propuesta.
+            auto = sup.wait_send_decision(pid, since=mark, timeout=10)
         if auto and auto[0] == "auto_send_scheduled":
             return wait_auto_send(sup, pid, auto[1]["seconds"], mark)
         if auto and auto[0] == "auto_send_held":
-            print("Este correo NO se envía solo (lleva avisos o la pausa está activa): "
-                  "necesita tu aprobación.")
+            why = DRAFT_RESULTS.get(auto[1].get("code"), "")
+            print(f"Este correo NO se envía solo: necesita tu aprobación. {why}".rstrip())
         verb = "enviar este correo" if sending else "crear este borrador"
         answer = input(f"¿Aprueba {verb}? Escriba 'si' para aprobar: ").strip().lower()
         if answer != "si":

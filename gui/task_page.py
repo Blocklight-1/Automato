@@ -10,6 +10,7 @@ SEGURIDAD: todo lo que escribe la IA se muestra en texto plano
 """
 from __future__ import annotations
 
+import math
 import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -18,17 +19,54 @@ from PySide6.QtWidgets import (QFormLayout, QFrame, QHBoxLayout, QPlainTextEdit,
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from core import compose_links
+from core.result_texts import gui_text
 from gui import theme
-from gui.widgets import label
+from gui.widgets import SendingLine, label
 
 APPROVE_DELAY = 3          # segundos con el botón de aprobar bloqueado
 MAX_TASK_CHARS = 8000      # igual que config/defaults.json (el Bridge lo vuelve a comprobar)
 
-OPERATIONS = {"gmail.create_draft": "Crear un borrador en Gmail. No se envía nada."}
+OPERATIONS = {
+    "gmail.create_draft": "Crear un borrador en Gmail. No se envía nada.",
+    "gmail.send": "Enviar este correo desde tu cuenta de Gmail. No se puede deshacer.",
+}
+OPERATION_AUTO = ("Enviar este correo desde tu cuenta de Gmail cuando llegue a cero, salvo "
+                  "que pulses Deshacer.")
+SEND_WARNING = "Se ENVIARÁ al aprobar, desde tu cuenta de Gmail. No se puede deshacer."
+AUTO_NOTE = "Modo sin aprobación activo. Puedes cambiarlo en Ajustes."
+HELD_PREFIX = "Este correo no se envía solo. "
+LATE_TEXT = "Demasiado tarde: ya se está enviando"
+
+# Nombres de los datos que el Bridge rellena solo, en palabras del usuario.
+FILLED_NAMES = {"name": "nombre", "company": "empresa", "role": "cargo"}
+# Resultados en los que no se sabe si el correo salió: no se ofrece repetir.
+UNCERTAIN = frozenset({"gmail_unavailable", "gmail_send_uncertain"})
+
+NOTHING = {"gmail.send": "No se ha enviado nada.",
+           "mail.open_compose": "No se ha abierto nada."}
+NOT_DONE = {"gmail.send": "No se ha enviado", "mail.open_compose": "No se ha abierto"}
 
 
-def describe(p: dict) -> str:
+def nothing(op: str) -> str:
+    return NOTHING.get(op, "No se ha creado nada.")
+
+
+def review_form(p: dict) -> str:
+    """Forma de la pantalla de revisión: draft | approve | auto | held."""
+    if p.get("operation") != "gmail.send":
+        return "draft"
+    kind = (p.get("send_decision") or {}).get("kind")
+    if kind == "auto_send_scheduled":
+        return "auto"
+    if kind == "auto_send_held":
+        return "held"
+    return "approve"
+
+
+def describe(p: dict, auto: bool = False) -> str:
     """Qué hará exactamente la aprobación, en palabras del usuario."""
+    if auto and p["operation"] == "gmail.send":
+        return OPERATION_AUTO
     if p["operation"] == "mail.open_compose":
         via = p["args"].get("via", "")
         text = (f"Abrir el correo en {compose_links.LABELS.get(via, via)} para que lo "
@@ -82,6 +120,8 @@ TASK_ERRORS = {
                      "está bloqueado.",
     "manual_timeout": "Automato no respondió a tiempo al comprobar el correo. Prueba otra vez.",
     "too_long_for_link": "El correo es demasiado largo para abrirlo con un enlace. Acórtalo.",
+    "send_decision_timeout": "Automato no pudo confirmar cómo se enviaría este correo. Por "
+                             "seguridad se ha descartado: no se ha enviado nada.",
     "bad_delivery": "La opción para abrir el correo no es válida. Revísala en Ajustes.",
 }
 
@@ -126,19 +166,30 @@ class TaskPage(QWidget):
     submit = Signal(str)          # texto de la tarea
     approve = Signal(str)         # proposal_id
     reject = Signal(str)          # proposal_id
+    undo = Signal(str)            # proposal_id: Deshacer un envío programado
 
     TITLE = "Pedir un correo a la IA"
     REVIEW_TITLE = "Revisa el borrador"
     REVIEW_LEAD = ("Lee el borrador. Si lo apruebas, Automato lo firma y lo entrega tal cual: "
                    "nadie puede cambiarlo después.")
+    REVIEW_TITLE_SEND = "Revisa el correo antes de enviarlo"
+    REVIEW_LEAD_SEND = ("Lee el correo. Si lo apruebas, Automato lo firma y lo envía tal cual: "
+                        "nadie puede cambiarlo después.")
+    REVIEW_TITLE_AUTO = "Se enviará automáticamente"
+    REVIEW_LEAD_AUTO = ("Tu modo de envío no pide aprobación: el correo sale solo al llegar a "
+                        "cero. Pulsa Deshacer si no quieres enviarlo.")
     AGAIN = "Pedir otro correo"
     ASKED = "Tu petición"
     BACK = "Volver a mi petición"
 
-    def __init__(self, info, tokens: dict):
+    def __init__(self, info, tokens: dict, settings=None):
         """`info()` devuelve (texto del proveedor activo o None, espera máxima en s)."""
         super().__init__()
         self.info, self.tokens = info, tokens
+        self.form = "draft"
+        self.send_deadline = 0.0
+        self.undo_state: str | None = None      # None | "pending" | "late"
+        self.result_ctx = {"op": "gmail.create_draft", "auto": False}
         self.proposal: dict | None = None
         self.started_at = 0.0
         self.wait_max = 0
@@ -151,6 +202,8 @@ class TaskPage(QWidget):
         self.approve_text = "Aprobar borrador"
         self.last_via: str | None = None
         v.addWidget(self.title)
+        self.sending_line = SendingLine(settings, only_auto=True)
+        v.addWidget(self.sending_line)
         self.stack = QStackedWidget()
         v.addWidget(self.stack, 1)
         self.stack.addWidget(self._build_compose())
@@ -232,6 +285,12 @@ class TaskPage(QWidget):
         self.review_lead = label(self.REVIEW_LEAD, "lead", wrap=True)
         self.review_lead.setMaximumWidth(640)
         v.addWidget(self.review_lead)
+        self.send_warn = label(SEND_WARNING, "banner", wrap=True)
+        self.send_warn.setMaximumWidth(760)
+        v.addWidget(self.send_warn)
+        self.held_box = label("", "warnbox", wrap=True)
+        self.held_box.setMaximumWidth(760)
+        v.addWidget(self.held_box)
         self.warn = label("", "warnbox", wrap=True)
         self.warn.setMaximumWidth(760)
         v.addWidget(self.warn)
@@ -269,7 +328,8 @@ class TaskPage(QWidget):
         cv = QVBoxLayout(side)
         cv.setContentsMargins(0, 0, 0, 0)
         cv.setSpacing(6)
-        cv.addWidget(label("Lo que apruebas", "h3"))
+        self.a_head = label("Lo que apruebas", "h3")
+        cv.addWidget(self.a_head)
         self.a_op = label("", wrap=True)
         cv.addWidget(self.a_op)
         cv.addSpacing(6)
@@ -280,6 +340,8 @@ class TaskPage(QWidget):
         cv.addWidget(label("Lo escribió", "key"))
         self.a_origin = label("")
         cv.addWidget(self.a_origin)
+        self.a_filled = label("", "note", wrap=True)
+        cv.addWidget(self.a_filled)
         cv.addSpacing(6)
         cv.addWidget(label("Huella del contenido", "key"))
         self.a_sha = label("")
@@ -290,12 +352,21 @@ class TaskPage(QWidget):
         cv.addSpacing(6)
         self.a_expires = label("", "muted", wrap=True)
         cv.addWidget(self.a_expires)
+        self.a_count = label("", "h2", wrap=True)
+        cv.addWidget(self.a_count)
+        self.auto_note = label(AUTO_NOTE, "warn", wrap=True)
+        cv.addWidget(self.auto_note)
         cv.addSpacing(12)
         self.approve_btn = QPushButton("Aprobar borrador")
         self.approve_btn.setAutoDefault(False)
         self.approve_btn.setDefault(False)
         self.approve_btn.clicked.connect(self._approve)
         cv.addWidget(self.approve_btn)
+        self.undo_btn = QPushButton("Deshacer (no enviar)")
+        self.undo_btn.setAutoDefault(False)
+        self.undo_btn.setDefault(False)
+        self.undo_btn.clicked.connect(self._undo)
+        cv.addWidget(self.undo_btn)
         self.reject_btn = QPushButton("Rechazar")
         self.reject_btn.setProperty("variant", "quiet")
         self.reject_btn.setAutoDefault(False)
@@ -370,23 +441,61 @@ class TaskPage(QWidget):
     def show_proposal(self, p: dict) -> None:
         self.proposal = p
         args = p["args"]
-        self.title.setText(self.REVIEW_TITLE)
+        op = p["operation"]
+        form = self.form = review_form(p)
+        auto, send = form == "auto", op == "gmail.send"
+        self.undo_state = None
+        self.result_ctx = {"op": op, "auto": auto}
+        if auto:
+            self.title.setText(self.REVIEW_TITLE_AUTO)
+            self.review_lead.setText(self.REVIEW_LEAD_AUTO)
+        elif send:
+            self.title.setText(self.REVIEW_TITLE_SEND)
+            self.review_lead.setText(self.REVIEW_LEAD_SEND)
+        else:
+            self.title.setText(self.REVIEW_TITLE)
+            self.review_lead.setText(self.REVIEW_LEAD)
         warns = [WARNINGS.get(w, w) for w in p.get("warnings", [])]
         self.warn.setText("\n".join(warns))
         self.warn.setVisible(bool(warns))
+        self.send_warn.setVisible(form in ("approve", "held"))
+        held = form == "held"
+        if held:
+            code = (p.get("send_decision") or {}).get("code")
+            self.held_box.setText(HELD_PREFIX + (gui_text(code) or f"motivo: {code}"))
+        self.held_box.setVisible(held)
         self.s_to.setText(args["to"])
         self.s_subject.setText(args["subject"])
         self.s_body.setPlainText(args["body"])
-        self.a_op.setText(describe(p))
+        self.a_head.setText("Lo que se enviará" if auto else "Lo que apruebas")
+        self.a_op.setText(describe(p, auto))
         self.blocked = bool(BLOCKING & set(p.get("warnings", [])))
-        self.approve_text = ("Aprobar y abrir" if p["operation"] == "mail.open_compose"
-                             else "Aprobar borrador")
+        self.approve_text = ("Aprobar y abrir" if op == "mail.open_compose"
+                             else "Aprobar y enviar" if send else "Aprobar borrador")
         self.a_to.setText(args["to"])
         self.a_origin.setText("Tú" if args.get("origin") == "user" else "La IA")
+        filled = p.get("filled")
+        names = [FILLED_NAMES[n] for n in filled
+                 if isinstance(n, str) and n in FILLED_NAMES] if isinstance(filled, list) else []
+        self.a_filled.setText("Rellenado con tus datos (" + ", ".join(names) + ")"
+                              if names else "")
+        self.a_filled.setVisible(bool(names))
         self.a_sha.setText(p["sha256"][:16])
+        self.a_expires.setVisible(not auto)
+        self.a_count.setVisible(auto)
+        self.auto_note.setVisible(auto)
+        self.approve_btn.setVisible(not auto)
+        self.reject_btn.setVisible(not auto)
+        self.undo_btn.setVisible(auto)
         self.approve_btn.setEnabled(False)
         self.reject_btn.setEnabled(True)
+        self.undo_btn.setEnabled(auto)
+        self.undo_btn.setText("Deshacer (no enviar)")
         self.unlock_at = time.monotonic() + APPROVE_DELAY
+        if auto:
+            seconds = (p.get("send_decision") or {}).get("seconds") or 0
+            self.send_deadline = time.monotonic() + float(seconds)
+            self.awaiting = p["proposal_id"]    # el resultado llega sin pulsar nada
         self.stack.setCurrentIndex(2)
         self.s_body.verticalScrollBar().setValue(0)
         self._on_tick()
@@ -395,6 +504,7 @@ class TaskPage(QWidget):
     def show_done(self, head: str, text: str, *, retry: bool = False) -> None:
         self.tick.stop()
         self.proposal = None
+        self.undo_state = None
         self.title.setText(self.TITLE)
         self.done_head.setText(head)
         self.done_text.setText(text)
@@ -413,21 +523,60 @@ class TaskPage(QWidget):
         if self.awaiting is None or body.get("proposal_id") != self.awaiting:
             return
         self.awaiting = None
-        if kind == "executed" and body.get("ok") and body.get("code") == "opened":
-            where = compose_links.LABELS.get(self.last_via or "", "tu correo")
-            self.show_done(f"Abierto en {where}",
-                           "Revísalo allí y pulsa Enviar cuando quieras. Automato no lo ha "
-                           "enviado. El texto queda en el historial del navegador.")
-        elif kind == "executed" and body.get("ok"):
-            self.show_done("Borrador creado", "Está en tus borradores de Gmail. Revísalo allí "
-                           "antes de enviarlo.")
-        elif kind == "executed" and body.get("code") == "not_implemented":
-            self.show_done("Aprobado, pero aún no se ha creado",
-                           "La aprobación es válida, pero la conexión con Gmail todavía no "
-                           "existe (llega en la Fase 4). No se ha creado nada.")
+        op, auto = self.result_ctx["op"], self.result_ctx["auto"]
+        code = body.get("code")
+        if kind == "rejected":
+            if auto:
+                self.show_done("Envío cancelado", "No se ha enviado nada.", retry=True)
+            else:
+                self.show_done("Rechazado", nothing(op), retry=True)
+            return
+        if kind == "pending_expired":
+            self._expired()
+            return
+        if kind == "error" and code == "result_unknown":
+            # Se entregó, pero no llegó respuesta: no se sabe si salió.
+            code = {"gmail.send": "gmail_send_uncertain",
+                    "gmail.create_draft": "gmail_unavailable"}.get(op, code)
+        if kind == "executed" and body.get("ok"):
+            if code == "opened":
+                where = compose_links.LABELS.get(self.last_via or "", "tu correo")
+                self.show_done(f"Abierto en {where}",
+                               "Revísalo allí y pulsa Enviar cuando quieras. Automato no lo ha "
+                               "enviado. El texto queda en el historial del navegador.")
+            elif code == "sent":
+                if auto:
+                    self.show_done("Correo enviado automáticamente",
+                                   "Salió al acabar el margen para deshacer. Lo tienes en "
+                                   "Enviados de Gmail.")
+                else:
+                    self.show_done("Correo enviado", "Gmail lo ha aceptado. Lo tienes en "
+                                   "Enviados de Gmail.")
+            elif code in (None, "", "draft_created"):
+                self.show_done("Borrador creado", "Está en tus borradores de Gmail. Revísalo "
+                               "allí antes de enviarlo.")
+            else:
+                self.show_done("Hecho", gui_text(code) or f"Operación completada ({code}).")
+            return
+        code = code or kind
+        text = gui_text(code)
+        if code in UNCERTAIN:
+            self.show_done("Resultado incierto", text)       # sin "Volver": evita duplicarlo
         else:
-            self.show_done("No se ha creado", f"Automato no ha completado la operación "
-                           f"(motivo: {body.get('code', kind)}). No se ha creado nada.")
+            self.show_done(NOT_DONE.get(op, "No se ha creado"),
+                           text or f"Automato no ha completado la operación "
+                                   f"(motivo: {code}). {nothing(op)}", retry=True)
+
+    def on_undo_done(self, proposal_id: str, ok: bool) -> None:
+        if self.form != "auto" or self.awaiting is None or proposal_id != self.awaiting:
+            return
+        if ok:
+            self.awaiting = None
+            self.show_done("Envío cancelado", "No se ha enviado nada.", retry=True)
+        else:
+            self.undo_state = "late"
+            self.undo_btn.setEnabled(False)
+            self.a_count.setText(LATE_TEXT)
 
     # ------------------------------------------------------------ acciones
     def _send(self) -> None:
@@ -439,8 +588,9 @@ class TaskPage(QWidget):
         self.submit.emit(text)
 
     def _approve(self) -> None:
-        if self.proposal is None or time.monotonic() < self.unlock_at or self.blocked:
-            return
+        if (self.proposal is None or self.form == "auto" or self.blocked
+                or time.monotonic() < self.unlock_at):
+            return      # en el envío automático no existe la aprobación
         if self.proposal["expires"] <= time.time():
             self._expired()
             return
@@ -453,16 +603,27 @@ class TaskPage(QWidget):
         self.last_via = self.proposal["args"].get("via")
         self.approve.emit(pid)
 
+    def _undo(self) -> None:
+        if (self.proposal is None or self.form != "auto" or self.undo_state is not None
+                or time.monotonic() >= self.send_deadline):
+            return
+        self.undo_state = "pending"
+        self.undo_btn.setEnabled(False)
+        self.a_count.setText("Cancelando…")
+        self.undo.emit(self.proposal["proposal_id"])
+
     def _reject(self) -> None:
         if self.proposal is None:
             return
         pid = self.proposal["proposal_id"]
+        op = self.proposal["operation"]
         self.reject.emit(pid)
-        self.show_done("Rechazado", "No se ha creado nada.", retry=True)
+        self.show_done("Rechazado", nothing(op), retry=True)
 
     def _expired(self) -> None:
+        op = self.proposal["operation"] if self.proposal else self.result_ctx["op"]
         self.show_done("Caducado", "Pasaron 5 minutos sin aprobarlo, así que la propuesta ya "
-                       "no vale. No se ha creado nada.", retry=True)
+                       "no vale. " + nothing(op), retry=True)
 
     # ------------------------------------------------------------ reloj
     @staticmethod
@@ -475,6 +636,17 @@ class TaskPage(QWidget):
         if page == 1:
             el = time.monotonic() - self.started_at
             self.elapsed.setText(f"Lleva {self._fmt(el)}. Como máximo, {self._fmt(self.wait_max)}.")
+        elif page == 2 and self.proposal is not None and self.form == "auto":
+            # Solo dibuja: el temporizador real es del Supervisor.
+            left = self.send_deadline - time.monotonic()
+            if left > 0:
+                if self.undo_state is None:
+                    n = math.ceil(left)
+                    self.a_count.setText(f"Se envía en {n // 60}:{n % 60:02d}")
+            else:
+                self.undo_btn.setEnabled(False)
+                if self.undo_state is None:
+                    self.a_count.setText("Enviando…")
         elif page == 2 and self.proposal is not None:
             left = self.proposal["expires"] - time.time()
             if left <= 0:

@@ -61,6 +61,7 @@ def _make_controller():
         manual_done = Signal(str, dict)
         gmail_state = Signal(dict)          # respuesta del conector (Ajustes)
         gmail_refused = Signal(str)         # código: no se pudo iniciar la conexión
+        undo_done = Signal(str, bool)       # proposal_id, True si se canceló a tiempo
 
         def __init__(self, starter=None):
             super().__init__()
@@ -74,6 +75,30 @@ def _make_controller():
             # bloquear el resto de la aplicación (_run/_busy).
             self._gmail_busy = threading.Lock()
             self._closing = False
+            # Envíos aprobados o programados que aún no tienen resultado (cierre).
+            self._flight_lock = threading.Lock()
+            self._flight: set[str] = set()
+
+        def _flight_add(self, pid: str) -> None:
+            with self._flight_lock:
+                self._flight.add(pid)
+
+        def _flight_done(self, pid: str) -> None:
+            with self._flight_lock:
+                self._flight.discard(pid)
+
+        def in_flight(self) -> list[str]:
+            with self._flight_lock:
+                return list(self._flight)
+
+        def scheduled(self) -> list[str]:
+            sup = self.sup
+            return list(sup.scheduled_auto_sends()) if sup is not None else []
+
+        def cancel_scheduled(self, pid: str) -> bool:
+            """Cancela un envío programado (cierre de la ventana)."""
+            sup = self.sup
+            return bool(sup is not None and sup.cancel_auto_send(pid))
 
         def _run(self, fn, wait: bool = False) -> None:
             """Ejecuta fn en un hilo. Sin `wait`, se ignora si ya hay otra
@@ -126,6 +151,64 @@ def _make_controller():
             self._run(go, wait=True)
 
         # ---------------------------------------------------- tareas
+        def _attach_decision(self, body: dict, mark: int):
+            """Para `gmail.send`: espera la decisión del Supervisor (aprobar a mano,
+            envío programado o retenido) y la adjunta como `send_decision`.
+            Devuelve (ok, segundos si está programado). Si la decisión no llega,
+            rechaza la propuesta: así nunca se muestra "Aprobar" mientras podría
+            salir sola."""
+            from core.supervisor import SupervisorError
+            if body.get("operation") != "gmail.send":
+                return True, None
+            pid = body.get("proposal_id")
+            try:
+                kind, d = self.sup.wait_send_decision(pid, since=mark, timeout=10)
+            except SupervisorError:
+                try:
+                    self.sup.reject(pid)
+                except Exception:  # noqa: BLE001 - se informa igualmente del fallo
+                    pass
+                return False, None
+            body["send_decision"] = {"kind": kind, "code": d.get("code"),
+                                     "seconds": d.get("seconds")}
+            if kind == "auto_send_scheduled":
+                self._flight_add(pid)
+                return True, int(d.get("seconds") or 0)
+            return True, None
+
+        def _watch_scheduled(self, pid: str, mark: int, seconds: int) -> None:
+            """Hilo propio (no el cerrojo _busy: no puede bloquear Deshacer) que
+            espera el resultado de un envío programado."""
+            sup = self.sup
+
+            def work():
+                from core.supervisor import SupervisorError
+                try:
+                    kind, body = sup.wait_result(pid, since=mark, timeout=seconds + 90)
+                except SupervisorError:
+                    kind, body = "error", {"code": "result_unknown"}
+                except Exception as e:  # noqa: BLE001
+                    kind, body = "error", {"code": e.__class__.__name__}
+                out = dict(body)
+                out.setdefault("proposal_id", pid)
+                self._flight_done(pid)
+                if not self._closing:
+                    self.approval_done.emit(kind, out)
+            threading.Thread(target=work, daemon=True).start()
+
+        def undo_auto_send(self, proposal_id: str) -> None:
+            """"Deshacer": en un hilo propio, sin esperar al cerrojo _busy."""
+            sup = self.sup
+
+            def work():
+                try:
+                    ok = bool(sup is not None and sup.cancel_auto_send(proposal_id))
+                except Exception:  # noqa: BLE001 - ante la duda, se trata como "tarde"
+                    ok = False
+                if not self._closing:
+                    self.undo_done.emit(proposal_id, ok)
+            threading.Thread(target=work, daemon=True).start()
+
         def submit_task(self, text: str, wait: int, delivery: str = "gmail_draft") -> None:
             def go():
                 from core.supervisor import SupervisorError
@@ -138,25 +221,40 @@ def _make_controller():
                     kind, body = self.sup.wait_any(
                         ("pending_added", "task_failed", "proposal_rejected", "task_refused"),
                         since=mark, timeout=wait)
+                    body, sched = dict(body), None
+                    if kind == "pending_added":
+                        ok, sched = self._attach_decision(body, mark)
+                        if not ok:
+                            kind, body = "task_failed", {"code": "send_decision_timeout"}
                 except SupervisorError:
-                    kind, body = "timeout", {"code": "timeout"}
+                    kind, body, sched = "timeout", {"code": "timeout"}, None
                 except Exception as e:  # noqa: BLE001 - se muestra en la pantalla de tarea
-                    kind, body = "error", {"code": e.__class__.__name__}
+                    kind, body, sched = "error", {"code": e.__class__.__name__}, None
                 self.task_done.emit(kind, dict(body))
+                if sched is not None:      # después de emitir: la página ya conoce el pid
+                    self._watch_scheduled(body["proposal_id"], mark, sched)
             self._run(go, wait=True)
 
         def approve(self, proposal_id: str) -> None:
             def go():
                 from core.supervisor import SupervisorError
+                self._flight_add(proposal_id)
                 try:
                     mark = self.sup.mark()
-                    self.sup.approve(proposal_id)
-                    kind, body = self.sup.wait_any(("executed", "approval_refused"),
-                                                   since=mark, timeout=60)
-                except SupervisorError as e:
-                    kind, body = "error", {"code": str(e) or "error"}
+                    try:
+                        self.sup.approve(proposal_id)
+                    except SupervisorError as e:      # no se entregó nada
+                        kind, body = "error", {"code": str(e) or "error"}
+                    else:
+                        try:
+                            kind, body = self.sup.wait_result(proposal_id, since=mark,
+                                                              timeout=60)
+                        except SupervisorError:       # entregado, sin respuesta
+                            kind, body = "error", {"code": "result_unknown"}
                 except Exception as e:  # noqa: BLE001
                     kind, body = "error", {"code": e.__class__.__name__}
+                finally:
+                    self._flight_done(proposal_id)
                 body = dict(body)
                 body.setdefault("proposal_id", proposal_id)
                 self.approval_done.emit(kind, body)
@@ -174,11 +272,18 @@ def _make_controller():
                     self.sup.submit_manual(to, subject, body, delivery)
                     kind, res = self.sup.wait_any(("pending_added", "manual_rejected"),
                                                   since=mark, timeout=20)
+                    res, sched = dict(res), None
+                    if kind == "pending_added":
+                        ok, sched = self._attach_decision(res, mark)
+                        if not ok:
+                            kind, res = "manual_rejected", {"code": "send_decision_timeout"}
                 except SupervisorError:
-                    kind, res = "manual_rejected", {"code": "manual_timeout"}
+                    kind, res, sched = "manual_rejected", {"code": "manual_timeout"}, None
                 except Exception as e:  # noqa: BLE001
-                    kind, res = "manual_rejected", {"code": e.__class__.__name__}
+                    kind, res, sched = "manual_rejected", {"code": e.__class__.__name__}, None
                 self.manual_done.emit(kind, dict(res))
+                if sched is not None:
+                    self._watch_scheduled(res["proposal_id"], mark, sched)
             self._run(go, wait=True)
 
         def reject(self, proposal_id: str) -> None:
@@ -367,16 +472,21 @@ def build(argv: list[str], starter=None, provider_service=None):
             text, task_info(provider_service)[1], settings.delivery()))
         tp.approve.connect(ctl.approve)
         tp.reject.connect(ctl.reject)
+        tp.undo.connect(ctl.undo_auto_send)
         ctl.task_done.connect(tp.on_task_done)
         ctl.approval_done.connect(tp.on_approval_done)
+        ctl.undo_done.connect(tp.on_undo_done)
     if win.manual_page is not None:
         mp = win.manual_page
         mp.manual_submit.connect(
             lambda to, subject, body: ctl.submit_manual(to, subject, body, settings.delivery()))
         mp.approve.connect(ctl.approve)
         mp.reject.connect(ctl.reject)
+        mp.undo.connect(ctl.undo_auto_send)
         ctl.manual_done.connect(mp.on_task_done)
         ctl.approval_done.connect(mp.on_approval_done)
+        ctl.undo_done.connect(mp.on_undo_done)
+    win.set_close_hooks(ctl.scheduled, ctl.cancel_scheduled, ctl.in_flight)
     watchdog = QTimer(win)
     watchdog.setInterval(2000)
     watchdog.timeout.connect(lambda: ctl.lost() and (watchdog.stop(), win.show_lost()))

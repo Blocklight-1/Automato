@@ -32,7 +32,8 @@ def button(text: str, variant: str | None = None) -> QPushButton:
     return b
 
 
-def ask(parent, title: str, text: str, yes: str, *, danger: bool = False) -> bool:
+def ask(parent, title: str, text: str, yes: str, *, danger: bool = False,
+        no: str = "Cancelar") -> bool:
     """Confirmación con texto plano (QMessageBox interpreta HTML por defecto)."""
     box = QMessageBox(parent)
     box.setWindowTitle(title)
@@ -42,7 +43,7 @@ def ask(parent, title: str, text: str, yes: str, *, danger: bool = False) -> boo
     ok = box.addButton(yes, QMessageBox.AcceptRole)
     if danger:
         ok.setProperty("variant", "danger")
-    cancel = box.addButton("Cancelar", QMessageBox.RejectRole)
+    cancel = box.addButton(no, QMessageBox.RejectRole)
     cancel.setProperty("variant", "quiet")
     box.setDefaultButton(cancel)
     box.exec()

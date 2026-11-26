@@ -38,6 +38,10 @@ CONTROL_OUT_TYPES = frozenset({
     "manual_rejected"})
 # Mensajes que el conector puede enviar al Supervisor (Fase 4: cuenta de Gmail).
 CONNECTOR_OUT_TYPES = frozenset({"gmail_auth_url", "gmail_state"})
+# Lo que decide el Supervisor para cada propuesta `gmail.send` (paso 4d).
+SEND_DECISIONS = ("auto_send_scheduled", "auto_send_held", "send_needs_approval")
+# Fin de una propuesta: ejecutada, aprobación rechazada, rechazada o caducada.
+RESULT_TYPES = ("executed", "approval_refused", "rejected", "pending_expired")
 
 
 class SupervisorError(Exception):
@@ -225,7 +229,9 @@ class Supervisor:
     # ------------------------------------------------------------ envío automático
     def _maybe_auto_send(self, p: dict) -> None:
         """Modos sin aprobación (paso 3b): programa el envío tras el margen para
-        deshacer. El conector vuelve a comprobar todas las reglas."""
+        deshacer. El conector vuelve a comprobar todas las reglas.
+
+        Para cada `gmail.send` publica exactamente uno de SEND_DECISIONS."""
         if p.get("operation") != "gmail.send":
             return
         try:
@@ -237,9 +243,14 @@ class Supervisor:
                                                         "code": "auto_send_skipped"}))
                 self._cond.notify_all()
             return
-        if sending["mode"] not in ("auto_manual", "auto_all"):
-            return
         pid = p["proposal_id"]
+        if sending["mode"] not in ("auto_manual", "auto_all"):
+            # Paso 4d: la decisión se anuncia siempre, para que la interfaz no
+            # tenga que adivinar el modo (y no muestre "Aprobar" si sale solo).
+            with self._cond:
+                self.history.append(("send_needs_approval", {"proposal_id": pid}))
+                self._cond.notify_all()
+            return
         code = send_rule(sending, p["args"].get("origin", "ai"), p.get("warnings", []), True)
         delay = sending["undo_seconds"]
         if not code and p["expires"] - time.time() < delay + 10:
@@ -362,6 +373,41 @@ class Supervisor:
                 if remaining <= 0:
                     raise SupervisorError(f"tiempo agotado esperando {types}")
                 self._cond.wait(remaining)
+
+    def _wait_pid(self, types: tuple[str, ...], proposal_id: str, since: int,
+                  timeout: float) -> tuple[str, dict]:
+        deadline = time.monotonic() + timeout
+        idx = since
+        with self._cond:
+            while True:
+                while idx < len(self.history):
+                    t, body = self.history[idx]
+                    idx += 1
+                    if t in types and body.get("proposal_id") == proposal_id:
+                        return t, body
+                if self.bridge_lost:
+                    raise SupervisorError("el Bridge se ha detenido")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise SupervisorError(f"tiempo agotado esperando {types}")
+                self._cond.wait(remaining)
+
+    def wait_result(self, proposal_id: str, since: int = 0,
+                    timeout: float = 60.0) -> tuple[str, dict]:
+        """Primer evento de RESULT_TYPES de esa propuesta desde `since`."""
+        return self._wait_pid(RESULT_TYPES, proposal_id, since, timeout)
+
+    def scheduled_auto_sends(self) -> list[str]:
+        """Propuestas con un envío automático programado (aún se pueden deshacer)."""
+        with self._cond:
+            return list(self._auto)
+
+    def wait_send_decision(self, proposal_id: str, since: int = 0,
+                           timeout: float = 10.0) -> tuple[str, dict]:
+        """Decisión del envío automático para una propuesta `gmail.send`: uno de
+        SEND_DECISIONS. Sin respuesta a tiempo, SupervisorError: la interfaz
+        rechaza entonces la propuesta (reject() también cancela un temporizador)."""
+        return self._wait_pid(SEND_DECISIONS, proposal_id, since, timeout)
 
     def submit_task(self, text: str, delivery: str = "gmail_draft") -> None:
         self.control.send("submit_task", {"text": text, "delivery": delivery})

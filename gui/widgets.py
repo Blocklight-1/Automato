@@ -10,9 +10,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QWidget
 
 from gui import theme
 
@@ -26,6 +26,69 @@ def label(text: str = "", role: str | None = None, *, wrap: bool = False) -> QLa
     if role:
         lab.setProperty("role", role)
     return lab
+
+
+class SendingLine(QWidget):
+    """Estado de los envíos automáticos y botón Pausar/Reanudar. Lo comparten
+    Inicio, "Pedir a la IA" y "Escribir correo". Lee y escribe la política con
+    `settings` (sending()/set_sending(paused=...)). Con `only_auto`, solo se
+    ve si el modo es sin aprobación o si está en pausa."""
+    changed = Signal()       # la pausa cambió: el resto de pantallas se refrescan
+
+    def __init__(self, settings, *, only_auto: bool = False, parent=None):
+        super().__init__(parent)
+        self.settings, self.only_auto = settings, only_auto
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.line = label("", "muted", wrap=True)
+        self.line.setMaximumWidth(520)
+        self.btn = QPushButton("Pausar envíos automáticos")
+        self.btn.setProperty("variant", "quiet")
+        self.btn.clicked.connect(self.toggle)
+        row.addWidget(self.line)
+        row.addWidget(self.btn)
+        row.addStretch(1)
+        self.refresh()
+
+    def _set_role(self, role: str) -> None:
+        self.line.setProperty("role", role)
+        self.line.style().unpolish(self.line)
+        self.line.style().polish(self.line)
+
+    def refresh(self) -> None:
+        from connectors.gmail.cli import MODE_TEXT
+        if self.settings is None:
+            self.line.setText("")
+            self.btn.hide()
+            self.setVisible(not self.only_auto)
+            return
+        try:
+            s = self.settings.sending()
+        except Exception:  # noqa: BLE001 - política ilegible: se avisa en Ajustes
+            self.line.setText("Envío: no se pudo leer la política de seguridad.")
+            self.btn.hide()
+            self.setVisible(True)
+            return
+        text = "Envío: " + MODE_TEXT[s["mode"]].split(" — ")[0]
+        if s["paused"]:
+            text += ". En pausa: no se enviará nada automáticamente."
+        self.line.setText(text)
+        self._set_role("warn" if s["paused"] else "muted")
+        self.btn.setText("Reanudar envíos automáticos" if s["paused"]
+                         else "Pausar envíos automáticos")
+        auto = s["mode"] in ("auto_manual", "auto_all")
+        self.btn.setVisible(s["paused"] or auto)
+        self.setVisible(not self.only_auto or s["paused"] or auto)
+
+    def toggle(self) -> None:
+        try:
+            paused = self.settings.sending()["paused"]
+            self.settings.set_sending(paused=not paused)
+        except Exception as e:  # noqa: BLE001 - SettingsError u otro: se muestra en la línea
+            self.line.setText(f"No se pudo cambiar la pausa: {e}")
+            return
+        self.refresh()
+        self.changed.emit()
 
 
 @dataclass

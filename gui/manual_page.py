@@ -25,12 +25,16 @@ class ManualPage(TaskPage):
     REVIEW_TITLE = "Revisa tu correo"
     REVIEW_LEAD = ("Así se entregará, después de las comprobaciones de seguridad. Si lo "
                    "apruebas, Automato lo firma y nadie puede cambiarlo después.")
+    REVIEW_TITLE_SEND = "Revisa tu correo antes de enviarlo"
+    REVIEW_LEAD_SEND = ("Así se enviará, después de las comprobaciones de seguridad. Si lo "
+                        "apruebas, Automato lo firma y nadie puede cambiarlo después.")
+    REVIEW_TITLE_AUTO = "Tu correo se enviará automáticamente"
     AGAIN = "Escribir otro correo"
     BACK = "Volver a mi correo"
     ASKED = "Tu correo"
 
-    def __init__(self, tokens: dict):
-        super().__init__(lambda: (None, 0), tokens)
+    def __init__(self, tokens: dict, settings=None):
+        super().__init__(lambda: (None, 0), tokens, settings)
         self.working_head.setText("Automato está comprobando tu correo")
 
     def _build_compose(self) -> QWidget:

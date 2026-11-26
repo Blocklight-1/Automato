@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QFormLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QMainWindow, QPushButton, QStackedWidget, QVBoxLayout,
                                QWidget)
 
 from gui import theme
-from gui.widgets import CustodyChain, Station, label
+from gui.widgets import CustodyChain, SendingLine, Station, label
 
 GATEWAY_TEXT = {
     "ready": ("ok", "Conectada a {provider}"),
@@ -81,6 +81,14 @@ PAGES = (
 )
 
 
+CLOSE_WAIT_SECONDS = 15.0     # cuánto se espera a un envío en vuelo al cerrar
+
+SCHEDULED_ASK = "Hay un envío programado. Si cierras, se cancela y no se envía."
+FINISHING_TEXT = "Terminando el envío…"
+UNCERTAIN_CLOSE = ("El envío no terminó a tiempo y su resultado es incierto. Revisa Enviados y "
+                   "Borradores en Gmail antes de repetirlo.")
+
+
 class MainWindow(QMainWindow):
     refresh_requested = Signal()
     retry_requested = Signal()
@@ -93,6 +101,14 @@ class MainWindow(QMainWindow):
         self.settings_page = None
         self.task_page = None
         self.manual_page = None
+        self._close_hooks = None            # (scheduled, cancel, in_flight), desde build()
+        self._close_ok = False              # ya se decidió cerrar de verdad
+        self.close_wait_seconds = CLOSE_WAIT_SECONDS
+        self._clock = time.monotonic
+        self._close_started = 0.0
+        self._close_timer = QTimer(self)
+        self._close_timer.setInterval(250)
+        self._close_timer.timeout.connect(self._check_in_flight)
         self.setWindowTitle("Automato")
         self.resize(1040, 660)
         self.setMinimumSize(860, 560)
@@ -111,10 +127,10 @@ class MainWindow(QMainWindow):
                 page = self._build_home(title)
             elif key == "task" and task_info is not None:
                 from gui.task_page import TaskPage
-                page = self.task_page = TaskPage(task_info, tokens)
+                page = self.task_page = TaskPage(task_info, tokens, settings)
             elif key == "manual" and task_info is not None:
                 from gui.manual_page import ManualPage
-                page = self.manual_page = ManualPage(tokens)
+                page = self.manual_page = ManualPage(tokens, settings)
             elif key == "settings" and settings is not None:
                 from gui.settings_page import SettingsPage
                 page = self.settings_page = SettingsPage(settings, tokens, verify_audit)
@@ -129,6 +145,9 @@ class MainWindow(QMainWindow):
         self.nav.currentRowChanged.connect(self._on_page)
         if self.settings_page is not None:
             self.settings_page.sending_changed.connect(self.refresh_sending)
+        for page in (self.task_page, self.manual_page):
+            if page is not None:
+                page.sending_line.changed.connect(self._on_pause_changed)
         self.nav.setCurrentRow(0)
         self.refresh_sending()
         self.apply_tokens(tokens)
@@ -216,16 +235,11 @@ class MainWindow(QMainWindow):
         form.addRow(label("Última comprobación", "key"), self.f_checked)
         v.addLayout(form)
         v.addSpacing(8)
-        srow = QHBoxLayout()
-        self.send_line = label("", "muted", wrap=True)
-        self.send_line.setMaximumWidth(520)
-        self.send_pause_btn = QPushButton("Pausar envíos automáticos")
-        self.send_pause_btn.setProperty("variant", "quiet")
-        self.send_pause_btn.clicked.connect(self._toggle_pause)
-        srow.addWidget(self.send_line)
-        srow.addWidget(self.send_pause_btn)
-        srow.addStretch(1)
-        v.addLayout(srow)
+        self.home_sending = SendingLine(self._settings)
+        self.home_sending.changed.connect(self._on_pause_changed)
+        self.send_line = self.home_sending.line
+        self.send_pause_btn = self.home_sending.btn
+        v.addWidget(self.home_sending)
         v.addSpacing(8)
         row = QHBoxLayout()
         self.check_btn = QPushButton("Comprobar ahora")
@@ -239,49 +253,95 @@ class MainWindow(QMainWindow):
         return page
 
     def refresh_sending(self) -> None:
-        """Línea de envío de Inicio: modo y pausa, leídos de la política."""
-        from connectors.gmail.cli import MODE_TEXT
-        if self._settings is None:
-            self.send_line.setText("")
-            self.send_pause_btn.hide()
-            return
-        try:
-            s = self._settings.sending()
-        except Exception:  # noqa: BLE001 - política ilegible: se avisa en Ajustes
-            self.send_line.setText("Envío: no se pudo leer la política de seguridad.")
-            self.send_pause_btn.hide()
-            return
-        text = "Envío: " + MODE_TEXT[s["mode"]].split(" — ")[0]
-        if s["paused"]:
-            text += ". En pausa: no se enviará nada automáticamente."
-        self.send_line.setText(text)
-        self.send_line.setProperty("role", "warn" if s["paused"] else "muted")
-        self.send_line.style().unpolish(self.send_line)
-        self.send_line.style().polish(self.send_line)
-        self.send_pause_btn.setText("Reanudar envíos automáticos" if s["paused"]
-                                    else "Pausar envíos automáticos")
-        self.send_pause_btn.setVisible(s["paused"] or s["mode"] in ("auto_manual", "auto_all"))
+        """Líneas de envío (Inicio y pantallas de correo): modo y pausa."""
+        self.home_sending.refresh()
+        for page in (self.task_page, self.manual_page):
+            if page is not None:
+                page.sending_line.refresh()
 
-    def _toggle_pause(self) -> None:
-        try:
-            paused = self._settings.sending()["paused"]
-            self._settings.set_sending(paused=not paused)
-        except Exception as e:  # noqa: BLE001 - SettingsError u otro: se muestra en la línea
-            self.send_line.setText(f"No se pudo cambiar la pausa: {e}")
-            return
+    def _on_pause_changed(self) -> None:
         self.refresh_sending()
         if self.settings_page is not None:
             self.settings_page.refresh_sending()
 
     def _on_page(self, row: int) -> None:
         w = self.stack.widget(row)
-        if w is self.pages.get("home"):
+        if w is self.pages.get("home") or w is self.task_page or w is self.manual_page:
             self.refresh_sending()
         if self.settings_page is not None and w is self.settings_page:
             self.settings_page.request_gmail_status()
         # Al entrar en "Pedir a la IA", refrescar qué proveedor redacta.
         if self.task_page is not None and self.stack.widget(row) is self.task_page                 and self.task_page.stack.currentIndex() == 0:
             self.task_page.refresh_info()
+
+    # ------------------------------------------------------------ cierre
+    def set_close_hooks(self, scheduled, cancel, in_flight) -> None:
+        """`scheduled()` -> ids con envío programado; `cancel(id)` -> bool;
+        `in_flight()` -> ids aprobados o programados sin resultado."""
+        self._close_hooks = (scheduled, cancel, in_flight)
+
+    def _notify_uncertain(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+        box = QMessageBox(self)
+        box.setWindowTitle("Resultado incierto")
+        box.setTextFormat(Qt.PlainText)
+        box.setText(UNCERTAIN_CLOSE)
+        box.setIcon(QMessageBox.Warning)
+        box.addButton("Entendido", QMessageBox.AcceptRole)
+        box.exec()
+
+    def _finish_close(self) -> None:
+        self._close_timer.stop()
+        self._close_ok = True
+        self.close()
+
+    def closeEvent(self, event) -> None:
+        if self._close_ok or self._close_hooks is None:
+            self._close_timer.stop()
+            event.accept()
+            return
+        if self._close_timer.isActive():      # ya esperando a que termine el envío
+            event.ignore()
+            return
+        scheduled, cancel, in_flight = self._close_hooks
+        try:
+            pending = list(scheduled())
+        except Exception:  # noqa: BLE001 - sin datos fiables, se trata como si no hubiera
+            pending = []
+        if pending:
+            from gui.providers_page import ask
+            if not ask(self, "Envío programado", SCHEDULED_ASK, "Cancelar envío y cerrar",
+                       danger=True, no="Seguir abierto"):
+                event.ignore()
+                return
+            for pid in pending:
+                try:
+                    cancel(pid)
+                except Exception:  # noqa: BLE001 - si ya salió, queda "en vuelo" y se espera
+                    pass
+        try:
+            flying = bool(in_flight())
+        except Exception:  # noqa: BLE001
+            flying = False
+        if not flying:
+            event.accept()
+            return
+        event.ignore()
+        self.statusBar().showMessage(FINISHING_TEXT)
+        self._close_started = self._clock()
+        self._close_timer.start()
+
+    def _check_in_flight(self) -> None:
+        try:
+            flying = bool(self._close_hooks[2]())
+        except Exception:  # noqa: BLE001
+            flying = False
+        if not flying:
+            self._finish_close()
+        elif self._clock() - self._close_started >= self.close_wait_seconds:
+            self._close_timer.stop()
+            self._notify_uncertain()
+            self._finish_close()
 
     # ------------------------------------------------------------ estado
     def apply_tokens(self, tokens: dict) -> None:
