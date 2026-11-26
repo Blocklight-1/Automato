@@ -48,3 +48,43 @@ Hoy Automato **nunca envía**: solo crea borradores, y cada uno necesita una apr
 - **Fase 3 (interfaz):** dejar previsto un apartado de "Lotes" (importar, revisar en tabla, aprobar y seguir los envíos), aunque se active más tarde.
 - **Fase 4 (Gmail):** diseñar el conector y el inicio de sesión de forma que añadir `gmail.send` sea ampliar la lista blanca, no rehacerlo.
 - Probablemente sea una **Fase 6** propia, después del pentesting de la versión de solo borradores. Así se audita primero lo más seguro.
+
+## Plan de la Fase 6 (decisiones del usuario, 2026-11-26: recomendaciones aprobadas)
+**Punto de partida:** la Fase 4 ya tiene el motor que necesitan los lotes:
+- envío con `gmail.compose`, sin pedir otro permiso;
+- límites por hora y día, pausa y margen para deshacer;
+- retención de los correos con avisos;
+- adjuntos con copia congelada;
+- relleno de datos del perfil.
+
+Los lotes lo reutilizan, no lo rehacen.
+
+1. **Cuándo:** Fase 6, **después del pentesting de la Fase 5**. Primero se audita lo más simple.
+2. **Quién redacta**, a elegir en cada lote:
+   - a) **Plantilla del usuario** con huecos (`{nombre}`, `{empresa}`…) que se rellenan con cada fila. Sin IA: seguro, gratis e instantáneo.
+   - b) **La IA redacta cada fila** a partir de una columna "petición". Respeta los límites del proveedor (NVIDIA: 30 por minuto, 1 000 al día). El contenido del archivo es dato no fiable y pasa por los mismos filtros.
+3. **Columnas:**
+   - Al importar se detectan las cabeceras y el usuario asigna cada una (correo, nombre, hora…).
+   - Habrá una **plantilla de ejemplo** descargable.
+   - Cada fila se valida antes de nada: dirección válida, hora futura y columnas obligatorias. Las filas con errores se muestran y no se procesan.
+4. **Formatos:**
+   - CSV (`;` o `,`, UTF-8 con BOM o Windows-1252) y XLSX (solo valores, sin fórmulas, macros ni enlaces externos), con la biblioteca estándar.
+   - **El .xls antiguo no se admite:** un mensaje claro pide "Guardar como .xlsx". Así no hace falta ninguna dependencia.
+5. **Hora de envío:**
+   - Solo **con la app abierta**.
+   - Al cerrarla con envíos pendientes, se avisa (como en el 4d) y lo pendiente queda en pausa hasta volver a abrirla.
+   - Sin Programador de tareas de Windows.
+6. **Aprobación por lote:**
+   - Una tabla con todas las filas, cada correo visible completo y casillas para desmarcar filas.
+   - El Supervisor firma el hash del lote: filas, destinatarios, textos, horas y adjuntos. Si cambia algo, hay que aprobarlo de nuevo.
+   - Las filas con avisos de los filtros quedan apartadas y se aprueban una a una.
+7. **Adjuntos:**
+   - Para empezar, el **mismo adjunto para todo el lote** (reutiliza el paso 5).
+   - Más adelante, un adjunto por fila, con una columna de nombre de archivo dentro de una carpeta que elige el usuario.
+8. **Límites de Gmail:** se comprobará en la documentación oficial el límite diario de envíos de una cuenta personal. Automato nunca dejará superarlo, aunque el usuario ponga un límite mayor.
+9. **Tablas guardadas:**
+   - **Cifradas en disco con DPAPI** (Windows), con la ACL restrictiva y **borrado real** (RGPD).
+   - **Pendiente de decidir:** si sirven también como **agenda** para el correo manual (elegir el destinatario de una lista).
+10. **Legal (LSSI/RGPD):** un aviso al crear el primer lote, sin bloquear nada.
+
+**Destinatarios:** solo los del archivo (la misma idea que `recipient_not_in_task`). La IA no puede añadirlos ni cambiarlos.
