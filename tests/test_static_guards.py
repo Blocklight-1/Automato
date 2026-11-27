@@ -135,6 +135,29 @@ class StaticGuardTests(unittest.TestCase):
                if isinstance(node, ast.Call) for kw in node.keywords if kw.arg in test_only]
         self.assertEqual(bad, [], "atajo de prueba activado en producción")
 
+    def test_table_reader_is_confined(self):
+        # Fase 6 (paso 2): tables/ lee archivos HOSTILES dentro del AppContainer
+        # del lector. Solo puede usar esta lista: nada de red, procesos, core/,
+        # ni otros lectores de XML (xml.etree, minidom y sax no se blindan igual
+        # que expat sin DTD).
+        allowed = {"__future__", "base64", "binascii", "csv", "io", "os", "re", "sys",
+                   "pathlib", "zipfile", "zlib", "xml.parsers", "xml.parsers.expat",
+                   "common", "common.ipc", "common.safe_errors", "tables", "tables.readers"}
+        bad = []
+        for rel, tree in self.files.items():
+            if not rel.startswith("tables/"):
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    mods = [a.name for a in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    mods = [node.module or ""]
+                else:
+                    continue
+                bad += [f"{rel}:{node.lineno} {m}" for m in mods if m not in allowed]
+        self.assertEqual(bad, [], "el lector de tablas importa un módulo no revisado")
+        self.assertIn("tables/readers.py", self.files)
+
 
 if __name__ == "__main__":
     unittest.main()

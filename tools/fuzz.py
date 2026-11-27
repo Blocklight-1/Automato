@@ -29,6 +29,8 @@ from common.ipc import Channel, ChannelClosed, ProtocolError, canonical_dumps, s
 from core import attachments as att  # noqa: E402
 from core import permissions  # noqa: E402
 from core import validation as v  # noqa: E402
+from core.table_reader import TableReadError, validate_table  # noqa: E402
+from tables import readers as tables  # noqa: E402
 
 OUT = ROOT / "fuzz-out"
 INTERESTING = ["", "\x00", "\ud800", "\udfff", "‮", "​", "﻿", "\r\n", "\n" * 50,
@@ -236,9 +238,67 @@ def target_attachments(rng):
         return
 
 
+# ------------------------------------------------------------ tablas (Fase 6)
+_NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+XLSX_PARTS = {
+    "xl/workbook.xml": f'<workbook {_NS} xmlns:r="r"><sheets><sheet name="H" r:id="rId1"/>'
+                       '</sheets></workbook>',
+    "xl/_rels/workbook.xml.rels": '<Relationships><Relationship Id="rId1" '
+                                  'Target="worksheets/sheet1.xml"/></Relationships>',
+    "xl/sharedStrings.xml": f'<sst {_NS}><si><t>Nombre</t></si><si><r><t>Pe</t></r>'
+                            '<r><t>ña</t></r></si></sst>',
+    "xl/styles.xml": f'<styleSheet {_NS}><numFmts><numFmt numFmtId="164" '
+                     'formatCode="dd/mm/yyyy hh:mm"/></numFmts><cellXfs><xf numFmtId="0"/>'
+                     '<xf numFmtId="164"/></cellXfs></styleSheet>',
+    "xl/worksheets/sheet1.xml": f'<worksheet {_NS}><sheetData><row r="1"><c r="A1" t="s">'
+                                '<v>0</v></c><c r="B1" t="inlineStr"><is><t>Hora</t></is></c>'
+                                '</row><row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2" s="1">'
+                                '<v>45000.5</v></c><c r="C2" t="b"><v>1</v></c></row>'
+                                '</sheetData></worksheet>',
+}
+CSV_SAMPLES = ["nombre;correo;hora\nana;ana@example.com;01/12/2026 10:00\n",
+               'nombre,correo\r\n"Pérez, Ana",a@b.es\r\n"x""y",z\r\n']
+
+
+def _check_table(result):
+    # Lo que acepta el lector debe pasar SIEMPRE la revalidación del Supervisor.
+    try:
+        validate_table(result)
+    except TableReadError:
+        raise AssertionError("el lector devolvió algo que el Supervisor rechaza") from None
+
+
+def target_table_csv(rng):
+    text = rng.choice(CSV_SAMPLES)
+    raw = text.encode(rng.choice(["utf-8", "utf-8-sig", "cp1252"]))
+    try:
+        _check_table(tables.read_table(mut_bytes(rng, raw), "a.csv"))
+    except tables.TableError:
+        return
+
+
+def target_table_xlsx(rng):
+    parts = dict(XLSX_PARTS)
+    if rng.random() < 0.7:   # mutar el XML de dentro (llega al lector de XML)
+        name = rng.choice(list(parts))
+        parts[name] = mut_bytes(rng, parts[name].encode())
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for n, d in parts.items():
+            z.writestr(n, d)
+    raw = buf.getvalue()
+    if rng.random() < 0.3:   # mutar el ZIP entero
+        raw = mut_bytes(rng, raw)
+    try:
+        _check_table(tables.read_table(raw, "a.xlsx"))
+    except tables.TableError:
+        return
+
+
 TARGETS = {"strict_loads": target_strict_loads, "channel": target_channel,
            "validate": target_validate, "policy": target_policy,
-           "attachments": target_attachments}
+           "attachments": target_attachments, "table_csv": target_table_csv,
+           "table_xlsx": target_table_xlsx}
 
 
 def main() -> int:
