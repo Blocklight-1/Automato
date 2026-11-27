@@ -51,6 +51,13 @@ ORIGINS = ("ai", "user")
 #   auto_manual   lo que escribe el usuario se envía sin aprobación; lo de la IA, con ella
 #   auto_all      todo se envía sin aprobación (con aviso al activarlo)
 SEND_MODES = ("draft", "approve_send", "auto_manual", "auto_all")
+# Tope FIJO de envíos al día (Fase 6, decisión del usuario del 2026-11-27).
+# La ayuda oficial de Gmail (support.google.com/mail/answer/22839, consultada el
+# 2026-11-27) bloquea la cuenta personal si se envían más de 500 correos al día.
+# Se deja un margen de 100 para lo que salga por otras vías (móvil, Gmail web).
+# Automato nunca lo supera, aunque Ajustes diga más o "sin límite" (0).
+GMAIL_DAILY_HARD_CAP = 400
+
 SENDING_DEFAULTS = {"mode": "draft", "max_per_hour": 10, "max_per_day": 50,
                     "undo_seconds": 30, "paused": False}
 

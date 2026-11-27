@@ -20,7 +20,7 @@ from connectors.gmail import oauth
 from connectors.gmail.cli import (AUTO_ALL_DISCLAIMER, AUTO_MANUAL_NOTE, CODE_TEXT, MODE_TEXT,
                                   STATE_TEXT, TIPS)
 from core import paths
-from core.permissions import SEND_MODES
+from core.permissions import GMAIL_DAILY_HARD_CAP, SEND_MODES
 from gui.providers_page import ask
 from gui.settings import Settings, SettingsError
 from gui.widgets import label
@@ -360,7 +360,9 @@ class SettingsPage(QWidget):
         sv.addWidget(label("Límites", "h3"))
         lrow = QHBoxLayout()
         self.max_hour = self._spin(1000)
-        self.max_day = self._spin(10000)
+        self.max_day = self._spin(GMAIL_DAILY_HARD_CAP)
+        # 0 no es "sin límite": el tope fijo de Gmail se aplica siempre.
+        self.max_day.setSpecialValueText(f"Máximo ({GMAIL_DAILY_HARD_CAP})")
         self.undo = QSpinBox()
         self.undo.setRange(0, 120)
         self.undo.setKeyboardTracking(False)

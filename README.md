@@ -53,7 +53,7 @@ Si conectas una cuenta de Gmail, en **Ajustes → Qué pasa al aprobar** puedes 
 
 **El modo 4 quita la principal protección de Automato.** Un texto manipulado, un error del modelo o una petición mal escrita pueden acabar en un correo enviado desde tu cuenta. Para activarlo hay que marcar una casilla expresa, y quedan estas salvaguardas:
 - un margen para deshacer (30 s por defecto);
-- límites por hora y por día (10 y 50 por defecto);
+- límites por hora y por día (10 y 50 por defecto), con un tope fijo de 400 al día que nunca se supera (Gmail bloquea a partir de 500);
 - pausa inmediata;
 - un correo con avisos de los filtros nunca sale solo.
 
@@ -68,3 +68,13 @@ Aun así, úsalo solo si entiendes el riesgo.
 - Informes de cierre: [Fase 1](docs/PHASE1_REPORT.md), [Fase 2](docs/PHASE2_REPORT.md), [Fase 3](docs/PHASE3_REPORT.md), [Fase 4](docs/PHASE4_REPORT.md), [Fase 5](docs/PHASE5_REPORT.md).
 - [docs/PENTEST_GUIDE.md](docs/PENTEST_GUIDE.md): guía para el pentesting externo, con [docs/ATTACK_SURFACE.md](docs/ATTACK_SURFACE.md) y [docs/PHASE5_FINDINGS.md](docs/PHASE5_FINDINGS.md).
 - [docs/PHASE4_PLAN.md](docs/PHASE4_PLAN.md): plan y estado de la Fase 4.
+
+## ⚠️ Sin garantías y bajo tu responsabilidad
+
+Automato se ofrece **"tal cual", sin garantías de ningún tipo**. Su autor **no se hace responsable** de lo que cada persona haga con él: tú eres el único responsable de los correos que envíes, a quién se los envíes y de cumplir las leyes que te apliquen (por ejemplo, el RGPD y la LSSI si envías comunicaciones comerciales). Este aviso se aplica hasta donde lo permita la ley. El texto completo está en las secciones 7 y 8 de la [licencia](LICENSE).
+
+## Autoría y licencia
+
+- **Creador original:** Blocklight ([GitHub: Blocklight-1](https://github.com/Blocklight-1)).
+- **Repositorio original:** [ENLACE AL REPOSITORIO]
+- **Licencia:** [Apache License 2.0](LICENSE). Puedes usarlo, modificarlo y distribuirlo. Si redistribuyes Automato, con o sin cambios, debes conservar el archivo [NOTICE](NOTICE), con la atribución al creador original, y marcar los archivos que hayas modificado.

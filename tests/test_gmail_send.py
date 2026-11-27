@@ -127,6 +127,16 @@ class SendLogTests(unittest.TestCase):
         for i in range(30):
             self.assertIsNone(self.log.reserve(0, 0, now=1_000_000 + i))
 
+    def test_hard_daily_cap_always_applies(self):
+        # El tope fijo manda aunque Ajustes diga 0 (sin límite) o más del tope.
+        from core.permissions import GMAIL_DAILY_HARD_CAP as CAP
+        t = 1_000_000
+        self.log.path.write_text(json.dumps([t + i for i in range(CAP)]), encoding="utf-8")
+        for day in (0, CAP + 1, 10000):
+            with self.subTest(max_per_day=day):
+                self.assertEqual(self.log.reserve(0, day, now=t + CAP), "daily_send_limit")
+        self.assertIsNone(self.log.reserve(0, 0, now=t + 86400 + 1))  # al día siguiente, sí
+
     def test_corrupt_fails_closed(self):
         for raw in ("no json", "{}", '["a"]'):
             with self.subTest(raw=raw):

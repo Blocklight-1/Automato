@@ -10,7 +10,8 @@ aquí se vuelve a comprobar, con la política que el usuario tiene guardada:
   - los envíos no pueden estar en pausa;
   - con adjuntos, solo si el usuario lo permitió en Ajustes (paso 5; por
     defecto, un correo con adjuntos espera siempre la aprobación).
-* Límites por hora y por día (0 = sin límite), con un registro persistente de
+* Límites por hora y por día (0 = sin límite propio), con el tope fijo diario
+  `GMAIL_DAILY_HARD_CAP` que nunca se supera,, con un registro persistente de
   envíos. Cuenta cada INTENTO de envío autorizado, haya salido o no: es la
   opción conservadora.
 """
@@ -19,6 +20,8 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+
+from core.permissions import GMAIL_DAILY_HARD_CAP
 
 HOUR = 3600
 DAY = 86400
@@ -71,7 +74,9 @@ class SendLog:
             return "send_log_corrupt"
         if max_per_hour and sum(1 for t in log if t > now - HOUR) >= max_per_hour:
             return "hourly_send_limit"
-        if max_per_day and len(log) >= max_per_day:
+        # SEGURIDAD: el tope fijo manda sobre lo que diga Ajustes (incluido 0).
+        day_cap = min(max_per_day, GMAIL_DAILY_HARD_CAP) if max_per_day else GMAIL_DAILY_HARD_CAP
+        if len(log) >= day_cap:
             return "daily_send_limit"
         log.append(now)
         tmp = self.path.with_suffix(".tmp")

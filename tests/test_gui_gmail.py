@@ -305,7 +305,7 @@ class GmailSettingsTests(unittest.TestCase):
     def test_limits_undo_and_zero_note(self):
         self.enable_sending()
         self.assertEqual(self.page.max_hour.specialValueText(), "Sin límite")
-        self.assertEqual(self.page.max_day.specialValueText(), "Sin límite")
+        self.assertEqual(self.page.max_day.specialValueText(), "Máximo (400)")
         self.assertTrue(self.page.limits_note.isHidden())
         self.page.max_hour.setValue(5)
         self.page.max_day.setValue(20)
@@ -319,7 +319,7 @@ class GmailSettingsTests(unittest.TestCase):
         self.assertEqual(self.page.limits_note.text(),
                          "Un error podría enviar muchos correos antes de que lo veas.")
         self.assertEqual((self.page.max_hour.maximum(), self.page.max_day.maximum(),
-                          self.page.undo.maximum()), (1000, 10000, 120))
+                          self.page.undo.maximum()), (1000, 400, 120))
         self.assertGreaterEqual(self.audit_text().count("policy_sending_changed"), 4)
 
     def test_pause_and_resume_audited(self):
