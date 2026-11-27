@@ -2,9 +2,9 @@
 
 Plataforma de automatización con IA cuya prioridad es la seguridad. La IA solo **propone**: un Security Bridge valida cada propuesta, el usuario la aprueba expresamente y un conector aislado la ejecuta.
 
-**Estado: Fase 4 en curso (conector de Gmail).**
+**Estado: Fase 4 terminada (conector de Gmail).** Siguiente: Fase 5 (auditoría y pentesting).
 - Terminado: la interfaz gráfica, los proveedores de IA, el correo manual, la cuenta de Gmail (borradores y envío) y los modos de envío.
-- Terminado también: los adjuntos (vía "Borrador en Gmail"). Pendiente: el cierre de la fase.
+- Terminado también: los adjuntos (vía "Borrador en Gmail").
 
 ## Requisitos
 
