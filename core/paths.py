@@ -75,12 +75,17 @@ class DataPaths:
         return self.root / "attachments"
 
     @property
+    def tables_dir(self) -> Path:
+        # Fase 6 (paso 3): tablas guardadas, cifradas con DPAPI (core/table_store.py).
+        return self.root / "tables"
+
+    @property
     def policy_file(self) -> Path:
         return self.config_dir / "policy.json"
 
     def all_dirs(self) -> list[Path]:
         return [self.root, self.audit_dir, self.config_dir, self.state_dir,
-                self.logs_dir, self.connector_dir, self.attachments_dir]
+                self.logs_dir, self.connector_dir, self.attachments_dir, self.tables_dir]
 
 
 def production_data() -> DataPaths:
