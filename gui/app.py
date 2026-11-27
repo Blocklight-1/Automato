@@ -10,8 +10,7 @@ from __future__ import annotations
 import ctypes
 import sys
 import threading
-import traceback
-
+from common import safe_errors
 from core import paths
 
 MUTEX_NAME = "Local\\Automato.GUI"
@@ -43,7 +42,8 @@ def _log_crash(exc_type, exc, tb) -> None:
         logs = paths.production_data().logs_dir
         logs.mkdir(parents=True, exist_ok=True)
         with open(logs / "gui-errors.log", "a", encoding="utf-8") as fh:
-            fh.write("".join(traceback.format_exception(exc_type, exc, tb)) + "\n")
+            # Fase 5: sin el mensaje de la excepción, que puede llevar contenido.
+            fh.write(safe_errors.describe(exc_type, exc, tb))
     except OSError:
         pass
 

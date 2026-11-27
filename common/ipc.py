@@ -97,6 +97,12 @@ def strict_loads(data: bytes):
     except (ValueError, TypeError):
         raise ProtocolError("invalid_json") from None
     _depth(obj)
+    try:
+        # Fase 5 (3): "\ud800" escapado es JSON válido pero no UTF-8. Si pasara,
+        # canonical_dumps (envío, hashes) fallaría más tarde con UnicodeEncodeError.
+        canonical_dumps(obj)
+    except (UnicodeEncodeError, ValueError):
+        raise ProtocolError("invalid_unicode") from None
     return obj
 
 

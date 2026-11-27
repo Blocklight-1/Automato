@@ -8,11 +8,22 @@ Reglas:
   activar depuración remota de QML.
 * La ruta de plugins se fija a la carpeta instalada antes de crear la
   aplicación.
+* Fase 5 (paso 4): en CADA arranque, antes de importar Qt, se comprueba el
+  SHA-256 de todo el código de la carpeta (dll, pyd, exe, py...) con el RECORD
+  de los wheels, cuyo propio SHA-256 está fijado aquí. Un archivo de código que
+  no esté en el RECORD (p. ej., un plugin añadido) se rechaza. Los __pycache__
+  se borran y no se vuelven a crear: Python se fía de un .pyc por la fecha y
+  el tamaño del .py, no por su contenido.
 """
 from __future__ import annotations
 
+import base64
+import csv
+import hashlib
+import io
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -24,6 +35,17 @@ class QtUnavailable(RuntimeError):
 
 
 _ENV_PREFIXES = ("QT_", "QML", "QV4_", "QSG_")
+
+# SHA-256 de los RECORD de los wheels de PySide6 6.12.0 (instalados por
+# tools/setup_gui.py desde wheels con SHA-256 fijado). Cambian con la versión.
+RECORD_SHA256 = {
+    "pyside6_essentials-6.12.0.dist-info/RECORD":
+        "8a82c1c5f1b0ee78b4925f26a94d0afb46a096fb0104608f25897ad08213c553",
+    "shiboken6-6.12.0.dist-info/RECORD":
+        "110309bd873d926f515b2278bcc7573f53bfaed2f333524acfee92ef2328ea9e",
+}
+# Lo que Windows, Python o Qt pueden cargar como código o configuración.
+CODE_SUFFIXES = frozenset({".dll", ".pyd", ".exe", ".py", ".pyc", ".pyo", ".pth", ".conf"})
 
 
 def scrub_qt_env(environ=os.environ) -> list[str]:
@@ -50,9 +72,62 @@ def check_install(folder: Path = paths.GUI_LIBS_DIR) -> dict:
     return data
 
 
+def _expected_code(folder: Path, records: dict[str, str]) -> dict[str, tuple[str, int]]:
+    expected: dict[str, tuple[str, int]] = {}
+    for rel, pinned in records.items():
+        try:
+            raw = (folder / rel).read_bytes()
+        except OSError:
+            raise QtUnavailable(f"Falta {rel} en la interfaz instalada") from None
+        if hashlib.sha256(raw).hexdigest() != pinned:
+            raise QtUnavailable(f"{rel} no coincide con el instalado. Reinstale la interfaz.")
+        for row in csv.reader(io.StringIO(raw.decode("utf-8"))):
+            if len(row) != 3 or not row[1]:
+                continue   # la línea del propio RECORD no lleva hash
+            name = row[0].replace("\\", "/")
+            if "__pycache__/" in name or Path(name).suffix.lower() not in CODE_SUFFIXES:
+                continue
+            alg, _, digest = row[1].partition("=")
+            if alg != "sha256":
+                raise QtUnavailable(f"{rel}: algoritmo inesperado")
+            expected[name.lower()] = (digest, int(row[2]))
+    return expected
+
+
+def verify_code(folder: Path = paths.GUI_LIBS_DIR, records: dict[str, str] = RECORD_SHA256) -> int:
+    """Comprueba el código de `folder` con los RECORD. Devuelve cuántos archivos.
+
+    Lanza QtUnavailable si falta, sobra o ha cambiado algún archivo de código."""
+    expected = _expected_code(folder, records)
+    for cache in [p for p in folder.rglob("__pycache__") if p.is_dir()]:
+        shutil.rmtree(cache)
+    seen = 0
+    for p in folder.rglob("*"):
+        if p.suffix.lower() not in CODE_SUFFIXES or not p.is_file():
+            continue
+        rel = p.relative_to(folder).as_posix()
+        want = expected.get(rel.lower())
+        if want is None:
+            raise QtUnavailable(f"Archivo de código no esperado en la interfaz: {rel}")
+        digest, size = want
+        if p.stat().st_size != size:
+            raise QtUnavailable(f"Archivo de la interfaz modificado: {rel}")
+        with open(p, "rb") as fh:
+            got = hashlib.file_digest(fh, "sha256").digest()
+        if base64.urlsafe_b64encode(got).rstrip(b"=").decode("ascii") != digest:
+            raise QtUnavailable(f"Archivo de la interfaz modificado: {rel}")
+        seen += 1
+    if seen != len(expected):
+        raise QtUnavailable("Faltan archivos de la interfaz. Reinstálela con tools\\setup_gui.py")
+    return seen
+
+
 def load(folder: Path = paths.GUI_LIBS_DIR):
     """Importa PySide6 desde `folder` y devuelve el módulo QtWidgets."""
     check_install(folder)
+    verify_code(folder)
+    # Sin .pyc en la carpeta de Qt: ver verify_code().
+    sys.dont_write_bytecode = True
     root = folder.resolve()
     preloaded = sys.modules.get("PySide6")
     if preloaded is not None and not Path(preloaded.__file__).resolve().is_relative_to(root):

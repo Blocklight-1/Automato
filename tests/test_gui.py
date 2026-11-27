@@ -48,6 +48,74 @@ class LoaderTests(unittest.TestCase):
                 qt_loader.check_install(Path(tmp))
 
 
+class CodeIntegrityTests(unittest.TestCase):
+    """Fase 5, paso 4: SHA-256 del código de Qt en cada arranque."""
+
+    def make(self, tmp: Path) -> dict:
+        import base64
+        import hashlib
+        files = {"PySide6/QtCore.pyd": b"core" * 100, "PySide6/plugins/x/qx.dll": b"dll" * 50,
+                 "PySide6/__init__.py": b"# init\n", "PySide6/icon.png": b"png"}
+        rows = []
+        for rel, data in files.items():
+            (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tmp / rel).write_bytes(data)
+            h = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+            rows.append(f"{rel},sha256={h},{len(data)}")
+        rows.append("p.dist-info/RECORD,,")
+        record = ("\n".join(rows) + "\n").encode()
+        (tmp / "p.dist-info").mkdir()
+        (tmp / "p.dist-info/RECORD").write_bytes(record)
+        return {"p.dist-info/RECORD": hashlib.sha256(record).hexdigest()}
+
+    def check(self, change, pattern):
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            records = self.make(tmp)
+            change(tmp)
+            if pattern is None:
+                self.assertEqual(qt_loader.verify_code(tmp, records), 3)
+            else:
+                with self.assertRaisesRegex(qt_loader.QtUnavailable, pattern):
+                    qt_loader.verify_code(tmp, records)
+
+    def test_cases(self):
+        def flip(rel):
+            return lambda t: (t / rel).write_bytes(bytes([(t / rel).read_bytes()[0] ^ 1])
+                                                   + (t / rel).read_bytes()[1:])
+
+        def pycache(t):
+            (t / "PySide6/__pycache__").mkdir()
+            (t / "PySide6/__pycache__/__init__.cpython-314.pyc").write_bytes(b"malo")
+        cases = {
+            "intacto": (lambda t: None, None),
+            "datos_cambiados_no_cuentan": (lambda t: (t / "PySide6/icon.png").write_bytes(b"x"),
+                                           None),
+            "pycache_se_borra": (pycache, None),
+            "dll_mismo_tamaño": (flip("PySide6/plugins/x/qx.dll"), "modificado"),
+            "py_otro_tamaño": (lambda t: (t / "PySide6/__init__.py").write_bytes(b"import os\n"),
+                               "modificado"),
+            "plugin_añadido": (lambda t: (t / "PySide6/plugins/x/evil.dll").write_bytes(b"MZ"),
+                               "no esperado"),
+            "pth_añadido": (lambda t: (t / "evil.pth").write_bytes(b"import os"), "no esperado"),
+            "falta_uno": (lambda t: (t / "PySide6/QtCore.pyd").unlink(), "Faltan"),
+            "record_cambiado": (lambda t: (t / "p.dist-info/RECORD").write_bytes(b"x,,\n"),
+                                "no coincide"),
+        }
+        for label, (change, pattern) in cases.items():
+            with self.subTest(label):
+                self.check(change, pattern)
+
+    @unittest.skipUnless(HAVE_QT, "PySide6 no instalado en gui-libs")
+    def test_real_install_verifies_quickly(self):
+        start = time.perf_counter()
+        n = qt_loader.verify_code()
+        self.assertGreater(n, 200)
+        # Objetivo < 1 s con la caché del disco caliente; margen para equipos lentos.
+        self.assertLess(time.perf_counter() - start, 3)
+        self.assertEqual(list(paths.GUI_LIBS_DIR.rglob("__pycache__")), [])
+
+
 @unittest.skipUnless(HAVE_QT, "PySide6 no instalado en gui-libs")
 class GuiTests(unittest.TestCase):
     @classmethod

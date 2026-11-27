@@ -261,6 +261,8 @@ def run_with(backend: Backend, account=None) -> int:
 
 
 def main() -> int:
+    from common import safe_errors
+    safe_errors.install()   # Fase 5: stderr sin mensajes de excepción (pueden llevar contenido)
     from connectors.compose.backend import ComposeBackend, CompositeBackend
     from connectors.gmail.account import GmailAccount
     from connectors.gmail.backend import GmailBackend

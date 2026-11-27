@@ -162,6 +162,8 @@ class Worker:
 
 
 def main() -> int:
+    from common import safe_errors
+    safe_errors.install()   # Fase 5: stderr sin mensajes de excepción (pueden llevar contenido)
     out_fd = os.dup(1)
     os.dup2(2, 1)  # stdout es el canal: cualquier print accidental va a stderr
     sys.stdout = sys.stderr

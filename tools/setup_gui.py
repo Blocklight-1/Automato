@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core import paths  # noqa: E402
 from core import winsec  # noqa: E402
+from gui import qt_loader  # noqa: E402
 
 ALLOWED_URL_PREFIX = "https://files.pythonhosted.org/packages/"
 # Firmantes admitidos (comparación exacta, como los escribe el certificado).
@@ -297,6 +298,12 @@ def build(staging: Path, downloads: Path, wheels_dir: Path | None = None,
     if smoke["pyside6"] != paths.PYSIDE6_VERSION:
         raise InstallError(f"Versión inesperada: {smoke['pyside6']}")
     log(f"  PySide6 {smoke['pyside6']}, Qt {smoke['qt']}")
+    # Fase 5 (paso 4): la misma comprobación que se hace en cada arranque.
+    try:
+        n = qt_loader.verify_code(staging)
+    except qt_loader.QtUnavailable as exc:
+        raise InstallError(f"Comprobación del código: {exc}") from exc
+    log(f"  {n} archivos de código coinciden con el RECORD fijado")
     size, files = folder_size(staging)
     return {
         "pyside6_version": paths.PYSIDE6_VERSION,

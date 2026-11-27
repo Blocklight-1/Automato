@@ -1,16 +1,16 @@
 """Supervisor: arranca y vigila los procesos y representa al usuario.
 
-Es el proceso donde vivirÃ¡ la interfaz grÃ¡fica (Fase 3). Responsabilidades:
+Es el proceso donde vivirá la interfaz gráfica (Fase 3). Responsabilidades:
 * Preparar carpetas con ACL restrictiva y el AppContainer del Worker.
-* Crear los pipes anÃ³nimos Bridge<->Conector y lanzar Bridge y Conector dentro
+* Crear los pipes anónimos Bridge<->Conector y lanzar Bridge y Conector dentro
   de un Job Object (si el Supervisor muere, mueren todos).
-* Generar la clave de aprobaciÃ³n (solo en memoria) y entregarla al conector.
+* Generar la clave de aprobación (solo en memoria) y entregarla al conector.
 * Firmar las aprobaciones humanas. En la Fase 1 no hay interfaz: las pruebas
-  llaman a approve() en nombre del usuario. En la Fase 3 la llamarÃ¡ la
-  interfaz despuÃ©s de mostrar el contenido y recibir la confirmaciÃ³n expresa.
+  llaman a approve() en nombre del usuario. En la Fase 3 la llamará la
+  interfaz después de mostrar el contenido y recibir la confirmación expresa.
 
-SEGURIDAD: el AI Worker no es hijo directo del Supervisor ni comparte ningÃºn
-canal con Ã©l ni con el conector; lo lanza el Bridge dentro del AppContainer.
+SEGURIDAD: el AI Worker no es hijo directo del Supervisor ni comparte ningún
+canal con él ni con el conector; lo lanza el Bridge dentro del AppContainer.
 """
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ CONTROL_OUT_TYPES = frozenset({
 # Mensajes que el conector puede enviar al Supervisor (Fase 4: cuenta de Gmail).
 CONNECTOR_OUT_TYPES = frozenset({"gmail_auth_url", "gmail_state"})
 # Lo que decide el Supervisor para cada propuesta `gmail.send` (paso 4d).
+MANUAL_HASH_TTL = 900   # s: más que la caducidad de una propuesta pendiente
 SEND_DECISIONS = ("auto_send_scheduled", "auto_send_held", "send_needs_approval")
 # Fin de una propuesta: ejecutada, aprobación rechazada, rechazada o caducada.
 RESULT_TYPES = ("executed", "approval_refused", "rejected", "pending_expired")
@@ -63,6 +64,10 @@ class Supervisor:
         self._gmail_client_id: str | None = None
         # Envíos automáticos programados (modos sin aprobación): id -> temporizador.
         self._auto: dict[str, threading.Timer] = {}
+        # Fase 5 (2a): huellas de los correos manuales que envió ESTE Supervisor.
+        # En el modo auto_manual solo sale sin aprobación lo que está aquí: no
+        # basta con que el Bridge diga origin="user".
+        self._manual_hashes: dict[str, float] = {}
         self.ac_name = ac_name
         self.audit_key = audit_key
         self.worker_script = worker_script or paths.CODE_ROOT / "ai_engine" / "worker.py"
@@ -89,7 +94,7 @@ class Supervisor:
         self.attachments = att.Store(data.attachments_dir)
         self._staged: dict[str, float] = {}
 
-    # ------------------------------------------------------------ preparaciÃ³n
+    # ------------------------------------------------------------ preparación
     def prepare(self) -> None:
         redirected = winsec.appdata_redirection(self.data.root)
         if redirected:
@@ -113,9 +118,9 @@ class Supervisor:
                 "Instálelo con: python -I tools\\setup_runtime.py")
         self.container = winsec.ensure_appcontainer(self.ac_name)
         sid = self.container.sid
-        # MÃ­nimo necesario para que el Worker arranque: el runtime embebido,
-        # listar la raÃ­z del cÃ³digo (sin leer su contenido) y leer common/ y
-        # ai_engine/. Nada mÃ¡s: ni core/, ni connectors/, ni datos.
+        # Mínimo necesario para que el Worker arranque: el runtime embebido,
+        # listar la raíz del código (sin leer su contenido) y leer common/ y
+        # ai_engine/. Nada más: ni core/, ni connectors/, ni datos.
         winsec.grant_read(paths.RUNTIME_DIR, sid)
         winsec.grant_read(paths.CODE_ROOT, sid, recursive=False)
         winsec.grant_read(paths.CODE_ROOT / "common", sid)
@@ -264,6 +269,12 @@ class Supervisor:
         code = send_rule(sending, p["args"].get("origin", "ai"), p.get("warnings", []), True,
                          attachments=bool(p["args"].get("attachments")),
                          auto_attachments=policy.attachments["allow_auto_send"])
+        if not code and sending["mode"] == "auto_manual":
+            sha = permissions.content_hash({"operation": p["operation"], "args": p["args"]})
+            with self._cond:
+                known = self._manual_hashes.pop(sha, None) is not None
+            if not known:
+                code = "manual_not_from_user"
         delay = sending["undo_seconds"]
         if not code and p["expires"] - time.time() < delay + 10:
             code = "approval_ttl_too_short"
@@ -343,14 +354,14 @@ class Supervisor:
 
     # ------------------------------------------------------------ API
     def mark(self) -> int:
-        """PosiciÃ³n actual del historial de eventos (para esperar solo eventos nuevos)."""
+        """Posición actual del historial de eventos (para esperar solo eventos nuevos)."""
         with self._cond:
             return len(self.history)
 
     def wait_for(self, msg_type: str, timeout: float = 20.0, predicate=None,
                  since: int = 0) -> dict:
         """Espera el primer evento `msg_type` (que cumpla `predicate`) desde la
-        posiciÃ³n `since` del historial."""
+        posición `since` del historial."""
         deadline = time.monotonic() + timeout
         idx = since
         with self._cond:
@@ -475,8 +486,26 @@ class Supervisor:
         if attachments:
             args["attachments"] = list(attachments)
             self._mark_used(attachments)
+        self._remember_manual(args)
         self.control.send("submit_manual", {"operation": "gmail.create_draft",
                                             "args": args, "delivery": delivery})
+
+    def _remember_manual(self, args: dict) -> None:
+        """Guarda la huella del envío que saldría de este correo manual (las
+        mismas validaciones que hace el Bridge). Si no valida, no se guarda: el
+        Bridge lo rechazará igualmente."""
+        try:
+            policy = permissions.load_policy(self.data.policy_file)
+            draft, _ = permissions.validate_proposal("gmail.create_draft",
+                                                     {**args, "origin": "user"}, policy)
+            sent, _ = permissions.validate_proposal("gmail.send", draft["args"], policy)
+        except Exception:  # noqa: BLE001 - sin huella no hay envío automático
+            return
+        now = time.monotonic()
+        with self._cond:
+            self._manual_hashes = {h: t for h, t in self._manual_hashes.items()
+                                   if now - t < MANUAL_HASH_TTL}
+            self._manual_hashes[permissions.content_hash(sent)] = now
 
     def _mark_used(self, attachments: list[dict]) -> None:
         # Se renueva el plazo: la propuesta puede tardar en llegar (la IA redacta).
@@ -486,13 +515,13 @@ class Supervisor:
                     self._staged[a["sha256"]] = time.monotonic()
 
     def approve(self, proposal_id: str, auto: bool = False) -> None:
-        """Firma la aprobaciÃ³n del usuario para el contenido que se le mostrÃ³.
+        """Firma la aprobación del usuario para el contenido que se le mostró.
 
         auto=True solo lo usa el envío automático (_auto_fire): la firma lo
         indica y el conector comprueba que el modo del usuario lo permite.
 
-        El hash se recalcula aquÃ­ sobre el contenido recibido (el que muestra
-        la interfaz), sin fiarse del hash que envÃ­a el Bridge.
+        El hash se recalcula aquí sobre el contenido recibido (el que muestra
+        la interfaz), sin fiarse del hash que envía el Bridge.
         """
         with self._lock:
             p = self.pending.get(proposal_id)
@@ -585,7 +614,7 @@ class Supervisor:
             self.audit.write("supervisor_stopped")
         self._logs.clear()
 
-    # Utilidad para la interfaz / diagnÃ³stico
+    # Utilidad para la interfaz / diagnóstico
     @staticmethod
     def canonical_preview(p: dict) -> str:
         return canonical_dumps({"operation": p["operation"], "args": p["args"]}).decode()

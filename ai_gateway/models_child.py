@@ -26,6 +26,8 @@ from core import paths  # noqa: E402
 
 
 def main(argv: list[str]) -> int:
+    from common import safe_errors
+    safe_errors.install()   # Fase 5: stderr sin mensajes de excepción (pueden llevar contenido)
     ap = argparse.ArgumentParser()
     ap.add_argument("provider")
     ap.add_argument("--data-root")

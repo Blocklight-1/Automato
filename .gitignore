@@ -23,3 +23,5 @@ venv/
 
 # Mapa del proyecto (graphify, local)
 graphify-out/
+fuzz-out/
+local-checks/

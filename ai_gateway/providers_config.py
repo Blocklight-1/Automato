@@ -126,6 +126,10 @@ def validate_base_url(url: str) -> str:
     if type(url) is not str or not url.isascii() or any(c.isspace() for c in url):
         raise v.ValidationError("bad_url")
     parts = urlsplit(url)
+    try:
+        parts.port  # un puerto no numérico lanza ValueError, no un error de validación
+    except ValueError:
+        raise v.ValidationError("bad_url") from None
     if parts.scheme not in ("https", "http") or not parts.hostname:
         raise v.ValidationError("bad_url")
     if parts.username or parts.password or parts.query or parts.fragment:

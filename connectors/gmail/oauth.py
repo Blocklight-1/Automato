@@ -115,6 +115,9 @@ def check_auth_url(url: object, client_id: str) -> str:
 class _Handler(BaseHTTPRequestHandler):
     server_version = "Automato"
     sys_version = ""
+    # Fase 5 (2c): sin límite, un programa local que abre la conexión y no envía
+    # nada bloquea handle_request() y wait() no llega nunca a su plazo.
+    timeout = 5
 
     def log_message(self, *a):
         pass

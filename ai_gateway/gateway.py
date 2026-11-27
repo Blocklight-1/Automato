@@ -142,6 +142,8 @@ class Gateway:
 
 
 def main() -> int:
+    from common import safe_errors
+    safe_errors.install()   # Fase 5: stderr sin mensajes de excepción (pueden llevar contenido)
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-root", required=True)
     ap.add_argument("--bridge-read", type=int, required=True)

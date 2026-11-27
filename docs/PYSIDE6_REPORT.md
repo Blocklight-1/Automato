@@ -100,4 +100,5 @@ Decisiones del usuario: instalador propio con la biblioteca estándar (sin pip).
 - El paquete trae mucho que no usaremos (QML/QtQuick, cabeceras, herramientas `.exe`, traducciones). Se puede recortar más adelante; la LGPL lo permite.
 - La instalación real se hizo antes de añadir `-B` a la prueba de importación, así que contiene algunos `__pycache__` de PySide6. Es inocuo.
 - Las firmas se comprueban solo al instalar, no en cada arranque (tardaría unos 20 s). Valorarlo en la Fase 5.
+  - **Fase 5 (paso 4):** en cada arranque se comprueba el SHA-256 del código (296 archivos, unos 0,7 s con la caché del disco caliente) con el RECORD de los wheels, que está fijado en `gui/qt_loader.py`. Las firmas Authenticode se siguen comprobando solo al instalar. Ver `docs/PHASE5_FINDINGS.md`.
 - Al lanzar la interfaz habrá que fijar la ruta de plugins de Qt y limpiar las variables `QT_*` (siguiente paso).

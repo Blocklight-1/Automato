@@ -49,6 +49,12 @@ class StrictJsonTests(unittest.TestCase):
     def test_invalid_utf8(self):
         self.assertCode(b'{"a":"\xff\xfe"}', "invalid_utf8")
 
+    def test_lone_surrogate_escape(self):
+        # Fase 5 (3): JSON válido que no se puede volver a codificar en UTF-8.
+        self.assertCode(rb'{"a":"\ud800"}', "invalid_unicode")
+        self.assertCode(rb'{"\udfff":1}', "invalid_unicode")
+        self.assertEqual(strict_loads(rb'{"a":"\ud83d\ude00"}'), {"a": "\U0001f600"})
+
     def test_garbage(self):
         self.assertCode(b"rm -rf /", "invalid_json")
         self.assertCode(b"import os; os.system('x')", "invalid_json")

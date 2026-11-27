@@ -275,6 +275,7 @@ class AutoScheduleTests(unittest.TestCase):
         self.sup.data = types.SimpleNamespace(policy_file=self.dir / "policy.json")
         self.sup._cond = threading.Condition()
         self.sup._auto = {}
+        self.sup._manual_hashes = {}
         self.sup.history = []
         self.audit = []
         self.sup.audit = types.SimpleNamespace(write=lambda e, **f: self.audit.append(e))
@@ -285,7 +286,10 @@ class AutoScheduleTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def pending(self, origin="user", warnings=(), op="gmail.send"):
+    def pending(self, origin="user", warnings=(), op="gmail.send", typed=True):
+        if origin == "user" and typed:
+            # Fase 5 (2a): el Supervisor solo envía solo lo que él mismo mandó.
+            self.sup._remember_manual(valid_args())
         return {"proposal_id": secrets.token_hex(16), "operation": op,
                 "args": {**valid_args(), "origin": origin}, "warnings": list(warnings),
                 "expires": int(time.time()) + 300}
@@ -319,10 +323,13 @@ class AutoScheduleTests(unittest.TestCase):
         cases = [({"mode": "auto_all"}, dict(warnings=["placeholders_to_fill"]),
                   "auto_with_warnings"),
                  ({"mode": "auto_manual"}, dict(origin="ai"), "auto_not_allowed"),
+                 # Un Bridge comprometido dice origin="user" sin que el usuario lo escribiera.
+                 ({"mode": "auto_manual"}, dict(typed=False), "manual_not_from_user"),
                  ({"mode": "auto_all", "paused": True}, dict(), "sending_paused")]
         for sending, kw, code in cases:
             with self.subTest(code=code):
                 self.sup.history = []
+                self.sup._manual_hashes = {}
                 self.policy(**sending)
                 self.sup._maybe_auto_send(self.pending(**kw))
                 self.assertEqual(self.sup.history[0], ("auto_send_held",

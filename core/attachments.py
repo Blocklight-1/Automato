@@ -25,6 +25,7 @@ import os
 import re
 import unicodedata
 import zipfile
+import zlib
 from pathlib import Path
 
 from core import validation as v
@@ -119,7 +120,7 @@ def _is_text(data: bytes) -> bool:
 def _zip(data: bytes) -> zipfile.ZipFile:
     try:
         return zipfile.ZipFile(io.BytesIO(data))
-    except (zipfile.BadZipFile, ValueError, OSError):
+    except (zipfile.BadZipFile, ValueError, OSError, NotImplementedError, EOFError):
         raise AttachmentError("content_mismatch") from None
 
 
@@ -140,8 +141,13 @@ def _check_ooxml(data: bytes, ext: str) -> None:
         if any(n.lower().endswith("vbaproject.bin") for n in names):
             raise AttachmentError("macros_not_allowed")
         try:
-            ctypes = z.read("[Content_Types].xml")[:1024 * 1024]
-        except (zipfile.BadZipFile, KeyError, OSError, RuntimeError, ValueError):
+            # Fase 5 (2e): z.read() descomprime la entrada ENTERA antes de recortar
+            # (bomba ZIP). Se lee en streaming y como mucho 1 MB.
+            with z.open("[Content_Types].xml") as fh:
+                ctypes = fh.read(1024 * 1024)
+        except (zipfile.BadZipFile, KeyError, OSError, RuntimeError, ValueError,
+                NotImplementedError, EOFError, zlib.error):
+            # Fase 5 (3): método de compresión no admitido o datos comprimidos dañados.
             raise AttachmentError("content_mismatch") from None
         if b"macroenabled" in ctypes.lower() or b"vbaproject" in ctypes.lower():
             raise AttachmentError("macros_not_allowed")

@@ -152,7 +152,8 @@ class BaseUrlTests(unittest.TestCase):
         for url in ("http://api.openai.com/v1", "ftp://x.com", "https://user:pw@x.com/v1",
                     "https://x.com/v1?key=1", "https://x.com/v1#a", "https://xn--80ak6aa92e.com",
                     "https://192.168.1.10/v1", "https://10.0.0.1/v1", "https://169.254.169.254/v1",
-                    "file:///C:/x", "https://x .com", "https://exámple.com", "javascript:alert(1)"):
+                    "file:///C:/x", "https://x .com", "https://exámple.com", "javascript:alert(1)",
+                    "https://x.com:abc/v1", "https://x.com:99999/v1", "https://[::ffff:10.0.0.1]/"):
             with self.subTest(url=url), self.assertRaises(v.ValidationError):
                 pc.validate_base_url(url)
 

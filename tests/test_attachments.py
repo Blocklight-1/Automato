@@ -103,6 +103,53 @@ class DetectTests(unittest.TestCase):
                     att.detect("informe.docx", ooxml("docx", **kw))
                 self.assertEqual(cm.exception.code, "macros_not_allowed")
 
+    def test_ooxml_bomb_is_read_in_streaming(self):
+        # Fase 5 (2e): [Content_Types].xml de 64 MB comprimido en ~64 KB.
+        import tracemalloc
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            with z.open("[Content_Types].xml", "w") as fh:
+                chunk = b" " * (1024 * 1024)
+                for _ in range(64):
+                    fh.write(chunk)
+            z.writestr("word/document.xml", "<x/>")
+        data = buf.getvalue()
+        self.assertLess(len(data), 1024 * 1024)
+        tracemalloc.start()
+        try:
+            self.assertEqual(att.detect("informe.docx", data), "docx")
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 16 * 1024 * 1024)
+
+    def test_damaged_or_unsupported_compression(self):
+        # Fase 5 (3), hallado con tools/fuzz.py: zlib.error y NotImplementedError
+        # salían de detect() en lugar de AttachmentError.
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", "<Types>" + "x" * 500 + "</Types>")
+            z.writestr("word/document.xml", "<x/>")
+        good = buf.getvalue()
+        start = good.index(b"[Content_Types].xml") + len("[Content_Types].xml")
+        damaged = good[:start] + b"\xff" * 8 + good[start + 8:]
+        # Método de compresión 99 (no admitido) en la cabecera local (+8) y en la central (+10).
+        method_99 = bytearray(good)
+        local, central = good.index(b"PK\x03\x04"), good.index(b"PK\x01\x02")
+        method_99[local + 8:local + 10] = method_99[central + 10:central + 12] = b"c\x00"
+        method_99 = bytes(method_99)
+        # "Versión necesaria" 21.1 en la cabecera central (+6): NotImplementedError al abrir.
+        version = bytearray(good)
+        version[central + 6:central + 8] = b"\xd3\x00"
+        cases = (("deflate_dañado", damaged), ("método_99", method_99),
+                 ("versión_21.1", bytes(version)))
+        for label, data in cases:
+            with self.subTest(label):
+                self.assertNotEqual(data, good)
+                with self.assertRaises(att.AttachmentError) as cm:
+                    att.detect("informe.docx", data)
+                self.assertEqual(cm.exception.code, "content_mismatch")
+
     def test_zip_rules(self):
         cases = {"archive_blocked_content": make_zip("ok.pdf", "virus.exe"),
                  "archive_nested": make_zip("otro.zip"),

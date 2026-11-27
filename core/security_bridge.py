@@ -41,12 +41,12 @@ import time  # noqa: E402
 from collections import deque  # noqa: E402
 from datetime import date  # noqa: E402
 
+from common import safe_errors  # noqa: E402
 from common.ipc import Channel, ChannelClosed, ProtocolError  # noqa: E402
 from core import approvals, paths, permissions, placeholders, winsec  # noqa: E402
 from core import attachments as att  # noqa: E402
 from core import validation as v  # noqa: E402
 from core.audit_log import KEY_NAME, AuditLog  # noqa: E402
-from core.redaction import redact  # noqa: E402
 
 # Límites de tamaño de trama por canal (bytes).
 MAX_FROM_WORKER = 64 * 1024
@@ -242,7 +242,7 @@ class Bridge:
         gen = self.worker_gen
         r_in, w_in = os.pipe()     # bridge -> worker
         r_out, w_out = os.pipe()   # worker -> bridge
-        r_err, w_err = os.pipe()   # stderr del worker (diagnóstico, redactado)
+        r_err, w_err = os.pipe()   # stderr del worker (solo errores sin contenido)
         child = [msvcrt.get_osfhandle(fd) for fd in (r_in, w_out, w_err)]
         for h in child:
             winsec.make_inheritable(h)
@@ -281,6 +281,21 @@ class Bridge:
         limit = 256 * 1024
         written = 0
         path = self.data.logs_dir / "worker-stderr.log"
+        # Fase 5 (paso 5): el Worker es hostil y su stderr podría llevar el texto
+        # de la tarea o del correo. Solo se copian las líneas con el formato de
+        # common/safe_errors (tipo y lugar del error); del resto, solo el tamaño.
+        pending, dropped = b"", 0
+
+        def emit(line: bytes) -> None:
+            nonlocal written, dropped
+            text = line.decode("utf-8", errors="replace").rstrip("\r")
+            if written < limit and safe_errors.SAFE_LINE.fullmatch(text):
+                log.write(f"[gen {gen}] {text}\n")
+                log.flush()
+                written += len(line)
+            elif line:
+                dropped += len(line) + 1
+
         with open(path, "a", encoding="utf-8") as log:
             while True:
                 try:
@@ -289,11 +304,15 @@ class Bridge:
                     break
                 if not chunk:
                     break
-                if written < limit:
-                    text = redact(chunk.decode("utf-8", errors="replace"))
-                    log.write(f"[gen {gen}] {text}")
-                    log.flush()
-                    written += len(chunk)
+                *lines, pending = (pending + chunk).split(b"\n")
+                for line in lines:
+                    emit(line)
+                if len(pending) > 4096:
+                    emit(pending)
+                    pending = b""
+            emit(pending)
+            if dropped:
+                log.write(f"[gen {gen}] ({dropped} bytes de salida no registrados)\n")
         os.close(fd)
 
     def stop_worker(self, reason: str) -> None:
@@ -485,7 +504,8 @@ class Bridge:
             return
         # La IA solo propone borradores. Dónde se abre el correo (vía) lo fija
         # el usuario; una propuesta de "abrir" directamente se rechaza.
-        if body["operation"] in permissions.OPERATIONS and                 body["operation"] != "gmail.create_draft":
+        if body["operation"] in permissions.OPERATIONS and \
+                body["operation"] != "gmail.create_draft":
             reject("operation_not_allowed_for_ai")
             return
         # El origen lo pone el Bridge: la IA no puede declararse "user".
@@ -698,7 +718,8 @@ class Bridge:
                              operation=body["operation"][:64], args_size=size)
             self.notify("manual_rejected", code=code, path=path)
 
-        if sum(1 for p in self.pending.values() if p["status"] == "pending") >=                 self.policy.limits["max_pending"]:
+        if sum(1 for p in self.pending.values() if p["status"] == "pending") >= \
+                self.policy.limits["max_pending"]:
             return reject("too_many_pending")
         if body["operation"] != "gmail.create_draft":
             return reject("unknown_operation")
@@ -844,6 +865,8 @@ class Bridge:
 
 
 def main() -> int:
+    from common import safe_errors
+    safe_errors.install()   # Fase 5: stderr sin mensajes de excepción (pueden llevar contenido)
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-root", required=True)
     ap.add_argument("--conn-read", type=int, required=True)

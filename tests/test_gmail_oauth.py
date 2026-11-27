@@ -630,5 +630,24 @@ class LiveControlChannelTests(LiveSystemTest):
             self.sup.gmail_connect("no-es-un-id")
 
 
+class ReceiverStallTests(unittest.TestCase):
+    """Fase 5 (2c): una conexión local que no envía nada no bloquea el inicio de sesión."""
+
+    def test_idle_connection_does_not_block_timeout(self):
+        import socket
+        old = oauth._Handler.timeout
+        self.assertTrue(old and old <= 10, "el receptor necesita un tiempo máximo por conexión")
+        oauth._Handler.timeout = 0.5
+        self.addCleanup(setattr, oauth._Handler, "timeout", old)
+        rec = oauth.LoopbackReceiver(secrets.token_urlsafe(32))
+        idle = socket.create_connection(("127.0.0.1", rec.port))
+        self.addCleanup(idle.close)
+        start = time.monotonic()
+        with self.assertRaises(oauth.OAuthError) as cm:
+            rec.wait(1.0)
+        self.assertEqual(cm.exception.code, "timeout")
+        self.assertLess(time.monotonic() - start, 4)
+
+
 if __name__ == "__main__":
     unittest.main()
