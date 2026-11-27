@@ -104,7 +104,7 @@ H6 y H7 afectaban a la interfaz (al elegir el archivo) y al conector (`load`, qu
 
 # Paso 6 — verificación en la terminal real del usuario (2026-11-27)
 
-Ejecutada con `local-checks/verify_phase5.py`, que lanza todo con `cwd=C:\dev\Automato` y guarda el resultado en `local-checks/phase5_real.log` (carpeta ignorada por git). No gasta IA ni envía nada.
+Ejecutada con `tools/verify_real_terminal.py`, que lanza todo con `cwd=C:\dev\Automato` y guarda el resultado en `local-checks/phase5_real.log` (carpeta ignorada por git). No gasta IA ni envía nada.
 
 | Comprobación | Resultado |
 |---|---|
@@ -113,8 +113,8 @@ Ejecutada con `local-checks/verify_phase5.py`, que lanza todo con `cwd=C:\dev\Au
 | `--selfcheck` | Bridge, Worker (AppContainer), Gateway (NVIDIA, listo) y conector (3 operaciones) en marcha |
 | `--verify-audit` | las 5 cadenas OK (supervisor 288, bridge 443, connector 128, gateway 96 y config 128 entradas) |
 | `tests/test_isolation.py` | 3 pruebas OK |
-| Batería completa | 488 pruebas: 487 OK y 1 fallo **propio del entorno de verificación**: `test_no_new_process_launchers` revisó el propio `local-checks/verify_phase5.py`. Se excluyen de las comprobaciones `local-checks/` y `fuzz-out/` (carpetas locales ignoradas) y la prueba se repitió en la terminal real: OK. |
+| Batería completa | 488 pruebas: 487 OK y 1 fallo **propio del entorno de verificación**: `test_no_new_process_launchers` revisó el propio `tools/verify_real_terminal.py`. Se excluyen de las comprobaciones `local-checks/` y `fuzz-out/` (carpetas locales ignoradas) y la prueba se repitió en la terminal real: OK. |
 
 **Notas:**
 - Los avisos `ConnectionAbortedError [WinError 10053]` de la salida ya existían antes de esta fase. Los produce el servidor HTTP simulado de `tests/test_ai_flow.py` cuando el cliente corta la conexión, y no hacen fallar ninguna prueba.
-- **Arranque en frío sin medir:** los 0,79 s son de un proceso nuevo, pero sin reiniciar el equipo, así que la caché del disco puede estar caliente. Para medir el primer arranque tras reiniciar: reiniciar y ejecutar `local-checks/verify_phase5.py`, o abrir la interfaz y fijarse en lo que tarda.
+- **Arranque en frío sin medir:** los 0,79 s son de un proceso nuevo, pero sin reiniciar el equipo, así que la caché del disco puede estar caliente. Para medir el primer arranque tras reiniciar: reiniciar y ejecutar `tools/verify_real_terminal.py`, o abrir la interfaz y fijarse en lo que tarda.

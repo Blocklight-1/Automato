@@ -65,5 +65,6 @@ Aun así, úsalo solo si entiendes el riesgo.
 - [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md): activos, atacantes y defensas.
 - [docs/ISOLATION_LIMITS.md](docs/ISOLATION_LIMITS.md): qué está verificado y qué no.
 - [docs/PROVIDERS.md](docs/PROVIDERS.md): proveedores de IA.
-- Informes de cierre: [Fase 1](docs/PHASE1_REPORT.md), [Fase 2](docs/PHASE2_REPORT.md), [Fase 3](docs/PHASE3_REPORT.md).
+- Informes de cierre: [Fase 1](docs/PHASE1_REPORT.md), [Fase 2](docs/PHASE2_REPORT.md), [Fase 3](docs/PHASE3_REPORT.md), [Fase 4](docs/PHASE4_REPORT.md), [Fase 5](docs/PHASE5_REPORT.md).
+- [docs/PENTEST_GUIDE.md](docs/PENTEST_GUIDE.md): guía para el pentesting externo, con [docs/ATTACK_SURFACE.md](docs/ATTACK_SURFACE.md) y [docs/PHASE5_FINDINGS.md](docs/PHASE5_FINDINGS.md).
 - [docs/PHASE4_PLAN.md](docs/PHASE4_PLAN.md): plan y estado de la Fase 4.

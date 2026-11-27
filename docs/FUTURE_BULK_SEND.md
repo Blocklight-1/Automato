@@ -59,7 +59,7 @@ Hoy Automato **nunca envía**: solo crea borradores, y cada uno necesita una apr
 
 Los lotes lo reutilizan, no lo rehacen.
 
-1. **Cuándo:** Fase 6, **después del pentesting de la Fase 5**. Primero se audita lo más simple.
+1. **Cuándo:** Fase 6, después de la Fase 5. **Actualización 2026-11-27:** no habrá pentest externo (decisión del usuario), así que la Fase 6 cierra con su propia revisión de seguridad de lo nuevo, al estilo de la Fase 5.
 2. **Quién redacta**, a elegir en cada lote:
    - a) **Plantilla del usuario** con huecos (`{nombre}`, `{empresa}`…) que se rellenan con cada fila. Sin IA: seguro, gratis e instantáneo.
    - b) **La IA redacta cada fila** a partir de una columna "petición". Respeta los límites del proveedor (NVIDIA: 30 por minuto, 1 000 al día). El contenido del archivo es dato no fiable y pasa por los mismos filtros.
