@@ -71,6 +71,18 @@ PROFILE_DEFAULTS = {"fill_placeholders": False, "name": "", "company": "", "role
 # modos automáticos (por defecto, espera siempre la aprobación).
 ATTACHMENTS_DEFAULTS = {"enabled": False, "allow_zip": False, "allow_auto_send": False}
 
+# Fase 6 (paso 4): ajustes de los envíos por lotes. Decisiones E1-E6 del usuario
+# (2026-11-28): todas ajustables, con la opción recomendada por defecto.
+BATCH_OVER_LIMIT = ("wait", "skip")
+BATCH_DEFAULTS = {
+    "send_in_draft_mode": False,       # E1: con el modo "solo borradores", el lote no envía
+    "resume_without_approval": False,  # E2: al reabrir, lo pendiente se vuelve a aprobar
+    "pause_after_failures": 3,         # E3: fallos seguidos que pausan el lote
+    "over_limit": "wait",              # E4: las filas fuera del límite esperan (o se saltan)
+    "start_margin_seconds": 30,        # E5: margen para cancelar antes del primer envío
+    "keep_days": 0,                    # E6: días que se guarda el lote terminado (0 = nada)
+}
+
 OPERATIONS: dict[str, OperationSpec] = {
     "gmail.create_draft": OperationSpec(
         name="gmail.create_draft",
@@ -154,6 +166,15 @@ POLICY_SCHEMA = v.Obj(required={
         "allow_zip": v.Bool(),
         "allow_auto_send": v.Bool(),
     }),
+    # Fase 6. Opcional: si falta, BATCH_DEFAULTS.
+    "batches": v.Obj(required={
+        "send_in_draft_mode": v.Bool(),
+        "resume_without_approval": v.Bool(),
+        "pause_after_failures": v.Int(1, 50),
+        "over_limit": v.Str(min_len=4, max_len=4),
+        "start_margin_seconds": v.Int(0, 600),
+        "keep_days": v.Int(0, 365),
+    }),
 })
 
 
@@ -190,6 +211,10 @@ class Policy:
     def attachments(self) -> dict:
         return {**ATTACHMENTS_DEFAULTS, **self.data.get("attachments", {})}
 
+    @property
+    def batches(self) -> dict:
+        return {**BATCH_DEFAULTS, **self.data.get("batches", {})}
+
 
 def parse_policy(raw: bytes) -> Policy:
     if len(raw) > MAX_POLICY_BYTES:
@@ -198,6 +223,8 @@ def parse_policy(raw: bytes) -> Policy:
     v.check(POLICY_SCHEMA, data, "$policy")
     if "sending" in data and data["sending"]["mode"] not in SEND_MODES:
         raise v.ValidationError("bad_send_mode", "$policy.sending.mode")
+    if "batches" in data and data["batches"]["over_limit"] not in BATCH_OVER_LIMIT:
+        raise v.ValidationError("bad_over_limit", "$policy.batches.over_limit")
     for field in PROFILE_FIELDS:
         value = data.get("profile", {}).get(field, "")
         if value and v.validate_profile_value(value, f"$policy.profile.{field}") != value:
@@ -288,6 +315,23 @@ def set_attachments(path: Path, **changes) -> tuple[dict, dict]:
             raise v.ValidationError("expected_bool", f"$.attachments.{k}")
         after[k] = val
     data["attachments"] = after
+    parse_policy(json.dumps(data).encode())
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    return before, after
+
+
+def set_batches(path: Path, **changes) -> tuple[dict, dict]:
+    """Cambia los ajustes de los lotes. Devuelve (antes, después). Nunca guarda
+    algo inválido."""
+    current = load_policy(path)
+    data = json.loads(json.dumps(current.data))
+    before = current.batches
+    after = {**before}
+    for k, val in changes.items():
+        if k not in BATCH_DEFAULTS or type(val) is not type(BATCH_DEFAULTS[k]):
+            raise v.ValidationError("unknown_batches_option")
+        after[k] = val
+    data["batches"] = after
     parse_policy(json.dumps(data).encode())
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     return before, after

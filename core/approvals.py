@@ -51,6 +51,37 @@ def verify(key: bytes, proposal_id: str, sha256: str, expires: int, token: str,
     return hmac.compare_digest(expected, token)
 
 
+# ------------------------------------------------------------ lotes (Fase 6)
+# El usuario aprueba UNA vez la lista del lote: para cada fila, el hash exacto
+# del correo y la hora a partir de la cual puede salir. El Supervisor firma el
+# hash de esa lista con la misma clave en memoria; el conector la verifica al
+# registrar el lote y, en cada envío, comprueba que el correo coincide con su
+# fila. Contexto distinto: una firma de lote nunca vale como firma de propuesta.
+BATCH_CONTEXT = b"automato-batch-v1"
+
+
+def manifest_hash(rows: list[dict]) -> str:
+    """rows: [{"row", "sha256", "not_before", "reviewed"}], en orden."""
+    from common.ipc import canonical_dumps
+    return hashlib.sha256(canonical_dumps(rows)).hexdigest()
+
+
+def sign_batch(key: bytes, batch_id: str, manifest_sha: str, expires: int) -> str:
+    msg = b"|".join([BATCH_CONTEXT, batch_id.encode(), manifest_sha.encode(),
+                     str(expires).encode()])
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()
+
+
+def verify_batch(key: bytes, batch_id: str, manifest_sha: str, expires: int,
+                 token: str) -> bool:
+    return hmac.compare_digest(sign_batch(key, batch_id, manifest_sha, expires), token)
+
+
+def row_use_id(batch_id: str, row: int) -> str:
+    """Identificador anti-repetición de una fila (formato de ID_PATTERN)."""
+    return hashlib.sha256(f"batch|{batch_id}|{row}".encode()).hexdigest()[:32]
+
+
 class UsedApprovals:
     """Registro persistente de aprobaciones ya consumidas (anti-repetición).
 
@@ -70,6 +101,9 @@ class UsedApprovals:
                 # Archivo dañado: se falla de forma cerrada (el conector no
                 # arranca) en lugar de olvidar qué aprobaciones ya se usaron.
                 raise RuntimeError("used_approvals_corrupt") from None
+
+    def is_used(self, proposal_id: str) -> bool:
+        return self._used.get(proposal_id, -1) >= int(time.time())
 
     def consume(self, proposal_id: str, expires: int) -> bool:
         now = int(time.time())

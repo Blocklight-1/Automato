@@ -49,6 +49,23 @@ def send_rule(sending: dict, origin: str, warnings: list, auto: bool, *,
     return None
 
 
+def batch_send_rule(operation: str, sending: dict, batches: dict, warnings: list,
+                    reviewed: bool) -> str | None:
+    """Reglas de una fila de un lote aprobado (Fase 6). None = se puede ejecutar.
+
+    La aprobación es HUMANA (la del lote), pero la ejecución es automática: por
+    eso respeta la pausa general y, con avisos de los filtros, exige que el
+    usuario revisara esa fila una a una."""
+    if warnings and not reviewed:
+        return "warnings_need_review"
+    if operation == "gmail.send":
+        if sending["mode"] == "draft" and not batches["send_in_draft_mode"]:
+            return "send_disabled"
+        if sending["paused"]:
+            return "sending_paused"
+    return None
+
+
 class SendLog:
     def __init__(self, path: Path):
         self.path = path

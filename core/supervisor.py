@@ -28,6 +28,8 @@ from connectors.gmail import oauth
 from connectors.send_limits import send_rule
 from core import approvals, paths, permissions, winsec
 from core import attachments as att
+from core import batch as batches
+from core.batch_runner import BatchRunner
 from core.audit_log import KEY_NAME, AuditLog
 from core.redaction import REGISTRY
 
@@ -38,7 +40,8 @@ CONTROL_OUT_TYPES = frozenset({
     "pending_expired", "status", "connector_state", "gateway_state", "error",
     "manual_rejected"})
 # Mensajes que el conector puede enviar al Supervisor (Fase 4: cuenta de Gmail).
-CONNECTOR_OUT_TYPES = frozenset({"gmail_auth_url", "gmail_state"})
+CONNECTOR_OUT_TYPES = frozenset({"gmail_auth_url", "gmail_state", "batch_registered",
+                                 "batch_result"})
 # Lo que decide el Supervisor para cada propuesta `gmail.send` (paso 4d).
 MANUAL_HASH_TTL = 900   # s: más que la caducidad de una propuesta pendiente
 SEND_DECISIONS = ("auto_send_scheduled", "auto_send_held", "send_needs_approval")
@@ -93,6 +96,8 @@ class Supervisor:
         # que aún no van en ninguna propuesta se conservan un rato).
         self.attachments = att.Store(data.attachments_dir)
         self._staged: dict[str, float] = {}
+        # Fase 6: lotes aprobados en marcha (solo con Automato abierto).
+        self.batch_runners: dict[str, BatchRunner] = {}
 
     # ------------------------------------------------------------ preparación
     def prepare(self) -> None:
@@ -186,7 +191,7 @@ class Supervisor:
             # el canal de control de la cuenta de Gmail (solo Supervisor<->Conector).
             self.conn_ctl = Channel(os.dup(self.connector.stdout.fileno()),
                                     os.dup(self.connector.stdin.fileno()),
-                                    max_in=8192, max_out=4096,
+                                    max_in=8192, max_out=1024 * 1024,
                                     allowed_in=CONNECTOR_OUT_TYPES)
             self.connector.stdout.close()
             self.connector.stdin.close()
@@ -326,6 +331,13 @@ class Supervisor:
             if msg_type == "gmail_auth_url":
                 self._open_auth_url(body.get("url"))
                 continue
+            if msg_type in ("batch_registered", "batch_result"):
+                runner = self.batch_runners.get(body.get("batch_id"))
+                if runner is not None:
+                    if msg_type == "batch_registered":
+                        runner.on_registered(body)
+                    else:
+                        runner.on_result(body)
             with self._cond:
                 self.history.append((msg_type, body))
                 self._cond.notify_all()
@@ -537,6 +549,53 @@ class Supervisor:
         self.control.send("approve", {"proposal_id": proposal_id, "sha256": sha,
                                       "expires": p["expires"], "token": token, "auto": auto})
 
+    # -- lotes (Fase 6, paso 4a) ------------------------------------------
+    def prepare_batch(self, table: dict, mapping: dict, subject_tpl: str, body_tpl: str,
+                      output: str, attachments: list[dict] | None = None) -> dict:
+        """Convierte una tabla en un lote SIN aprobar, con las mismas
+        comprobaciones que hará el conector. La interfaz lo muestra entero."""
+        policy = permissions.load_policy(self.data.policy_file)
+        prepared = batches.prepare(table, mapping, subject_tpl, body_tpl, output, policy,
+                                   attachments=attachments)
+        if attachments:
+            self._mark_used(attachments)
+        ready = sum(1 for r in prepared["rows"] if r["status"] == "ready")
+        self.audit.write("batch_prepared", batch_id=prepared["batch_id"],
+                         operation=prepared["operation"], rows=len(prepared["rows"]),
+                         ready=ready)
+        return prepared
+
+    def approve_batch(self, prepared: dict, include: set[int], reviewed: set[int]) -> BatchRunner:
+        """Aprobación HUMANA del lote: firma la lista (fila, hash, hora mínima) y
+        la registra en el conector. Las filas "para revisar" solo entran si el
+        usuario las revisó una a una (reviewed)."""
+        policy = permissions.load_policy(self.data.policy_file)
+        settings = policy.batches
+        rows = batches.manifest(prepared, include, reviewed, now=time.time(),
+                                margin=settings["start_margin_seconds"])
+        if not rows:
+            raise SupervisorError("no hay filas que aprobar")
+        # Se recalculan los hashes sobre el contenido que se mostró (como en approve()).
+        by_row = {r["row"]: r for r in prepared["rows"]}
+        for m in rows:
+            r = by_row[m["row"]]
+            sha = permissions.content_hash({"operation": r["operation"], "args": r["args"]})
+            if sha != m["sha256"]:
+                self.audit.write("approval_hash_mismatch", batch_id=prepared["batch_id"])
+                raise SupervisorError("el contenido del lote no coincide con su hash")
+        expires = batches.approval_expiry(rows)
+        mhash = approvals.manifest_hash(rows)
+        token = approvals.sign_batch(self._approval_key, prepared["batch_id"], mhash, expires)
+        runner = BatchRunner(prepared, rows, self.conn_ctl.send, self.audit, settings)
+        self.batch_runners[prepared["batch_id"]] = runner
+        self.audit.write("user_approved_batch", batch_id=prepared["batch_id"],
+                         manifest_sha256=mhash, rows=len(rows),
+                         reviewed=sum(1 for m in rows if m["reviewed"]))
+        self.conn_ctl.send("batch_register", {"batch_id": prepared["batch_id"],
+                                              "expires": expires, "token": token,
+                                              "rows": rows})
+        return runner
+
     def reject(self, proposal_id: str) -> None:
         with self._cond:
             timer = self._auto.pop(proposal_id, None)
@@ -591,6 +650,8 @@ class Supervisor:
             timers, self._auto = list(self._auto.values()), {}
         for t in timers:  # al cerrar, nada pendiente sale solo
             t.cancel()
+        for runner in list(self.batch_runners.values()):  # ni los lotes (decisión 5)
+            runner.pause("closing")
         try:
             if self.control and not self.control.closed:
                 self.control.send("shutdown", {})

@@ -37,7 +37,7 @@ import time  # noqa: E402
 
 from common.ipc import Channel, ChannelClosed, ProtocolError  # noqa: E402
 from connectors.base import Backend  # noqa: E402
-from connectors.send_limits import SendLog, send_rule  # noqa: E402
+from connectors.send_limits import SendLog, batch_send_rule, send_rule  # noqa: E402
 from core import approvals, paths, permissions  # noqa: E402
 from core import validation as v  # noqa: E402
 from core.audit_log import KEY_NAME, AuditLog  # noqa: E402
@@ -59,7 +59,31 @@ INIT = v.Obj(required={"approval_key": v.Str(min_len=64, max_len=64,
 
 
 CONTROL_IN = frozenset({"init", "gmail_connect", "gmail_cancel", "gmail_disconnect",
-                        "gmail_status"})
+                        "gmail_status", "batch_register", "batch_send", "batch_cancel"})
+# Fase 6: la lista de un lote de 5 000 filas ocupa unos 700 KB.
+MAX_CONTROL_IN = 1024 * 1024
+MAX_BATCH_ROWS = 5000
+_BATCH_ID = v.Str(min_len=32, max_len=32, pattern=approvals.ID_PATTERN)
+BATCH_ROW = v.Obj(required={
+    "row": v.Int(0, 100000),
+    "sha256": v.Str(min_len=64, max_len=64, pattern=approvals.SHA_PATTERN),
+    "not_before": v.Int(0, 2**40),
+    "reviewed": v.Bool(),
+})
+BATCH_REGISTER = v.Obj(required={
+    "batch_id": _BATCH_ID,
+    "expires": v.Int(0, 2**40),
+    "token": v.Str(min_len=64, max_len=64, pattern=approvals.TOKEN_PATTERN),
+    "rows": v.Array(item=BATCH_ROW, max_items=MAX_BATCH_ROWS),
+})
+BATCH_SEND = v.Obj(required={
+    "batch_id": _BATCH_ID,
+    "row": v.Int(0, 100000),
+    "operation": v.Str(min_len=1, max_len=64),
+    "args": v.AnyObj(max_keys=10),
+})
+BATCH_CANCEL = v.Obj(required={"batch_id": _BATCH_ID})
+MAX_BATCH_WINDOW = 400 * 86400   # la firma de un lote no vale más de ~13 meses
 GMAIL_CONNECT = v.Obj(required={"client_id": v.Str(min_len=20, max_len=128)},
                       optional={"client_secret": v.Str(min_len=8, max_len=256)})
 EMPTY = v.Obj(required={})
@@ -79,7 +103,7 @@ def read_init() -> bytes:
     os.dup2(devnull, 1)
     os.close(devnull)
     sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
-    ch = Channel(r, w, max_in=4096, max_out=4096, allowed_in=CONTROL_IN)
+    ch = Channel(r, w, max_in=MAX_CONTROL_IN, max_out=4096, allowed_in=CONTROL_IN)
     t, body = ch.recv()
     if t != "init":
         raise ProtocolError("init_expected")
@@ -109,6 +133,11 @@ class ConnectorHost:
         self.account = account
         self.control = control if control is not None else CONTROL
         self._connecting: threading.Thread | None = None
+        # Fase 6: lotes aprobados (solo en memoria: al reiniciar, se vuelven a
+        # registrar con una firma nueva) y un cerrojo para no ejecutar dos
+        # operaciones a la vez (canal del Bridge y canal de control).
+        self.batches: dict[str, dict] = {}
+        self._exec_lock = threading.Lock()
 
     # ------------------------------------------------------------ control (Supervisor)
     def _gmail_state(self, state: dict) -> None:
@@ -117,6 +146,9 @@ class ConnectorHost:
     def handle_control(self, msg_type: str, body: dict) -> None:
         if msg_type == "init":
             raise ProtocolError("init_repeated")
+        if msg_type.startswith("batch_"):
+            self.handle_batch(msg_type, body)
+            return
         if self.account is None:
             self._gmail_state({"state": "unavailable", "account": None})
             return
@@ -148,6 +180,124 @@ class ConnectorHost:
                 self._gmail_state(self.account.finish_connect(ctx, CONNECT_TIMEOUT))
             self._connecting = threading.Thread(target=finish, daemon=True)
             self._connecting.start()
+
+    # ------------------------------------------------------------ lotes (Fase 6)
+    @staticmethod
+    def _ids(body: dict) -> tuple[str, int]:
+        bid = body.get("batch_id")
+        ok = isinstance(bid, str) and approvals.ID_PATTERN.fullmatch(bid)
+        row = body.get("row")
+        return (bid if ok else "0" * 32), (row if type(row) is int else 0)
+
+    def handle_batch(self, msg_type: str, body: dict) -> None:
+        bid, row = self._ids(body)
+        if msg_type == "batch_register":
+            code = self.register_batch(body)
+            rows = len(self.batches[bid]["rows"]) if code == "ok" else 0
+            self.audit.write("batch_registered" if code == "ok" else "batch_refused",
+                             batch_id=bid, code=code, rows=rows)
+            self.control.send("batch_registered", {"batch_id": bid, "ok": code == "ok",
+                                                   "code": code})
+        elif msg_type == "batch_cancel":
+            if self.batches.pop(bid, None) is not None:
+                self.audit.write("batch_cancelled", batch_id=bid)
+        elif msg_type == "batch_send":
+            code, args, sha = self.check_batch_send(body)
+            ok = False
+            if code == "ok":
+                try:
+                    ok, code = self.backend.execute(body["operation"], args)
+                except Exception as e:  # el backend nunca debe tumbar el proceso
+                    ok, code = False, "backend_error"
+                    self.audit.write("backend_error", batch_id=bid, error=type(e).__name__)
+                finally:
+                    self._exec_lock.release()
+                self.audit.write("batch_row_finished", batch_id=bid, row=row,
+                                 operation=body["operation"], ok=ok, code=code, sha256=sha)
+            else:
+                self.audit.write("batch_row_refused", batch_id=bid, row=row, code=code)
+            self.control.send("batch_result", {"batch_id": bid, "row": row, "ok": ok,
+                                               "code": code.replace("-", "_").replace(":", "_")[:64]})
+
+    def register_batch(self, body: dict) -> str:
+        try:
+            v.check(BATCH_REGISTER, body)
+        except v.ValidationError as e:
+            return f"bad_message_{e.code}"[:64]
+        rows = body["rows"]
+        if not rows:
+            return "empty_batch"
+        if len({r["row"] for r in rows}) != len(rows):
+            return "duplicate_rows"
+        mhash = approvals.manifest_hash(rows)
+        if not approvals.verify_batch(self.key, body["batch_id"], mhash, body["expires"],
+                                      body["token"]):
+            return "bad_approval"
+        now = time.time()
+        if body["expires"] < now:
+            return "approval_expired"
+        if body["expires"] > now + MAX_BATCH_WINDOW:
+            return "approval_window_invalid"
+        self.batches[body["batch_id"]] = {
+            "expires": body["expires"],
+            "rows": {r["row"]: {"sha256": r["sha256"], "not_before": r["not_before"],
+                                "reviewed": r["reviewed"]} for r in rows}}
+        return "ok"
+
+    def check_batch_send(self, body: dict) -> tuple[str, dict, str]:
+        """Como check(), para una fila de un lote. Devuelve (código, args, sha256).
+        Si el código es "ok", deja TOMADO el cerrojo de ejecución."""
+        try:
+            v.check(BATCH_SEND, body)
+        except v.ValidationError as e:
+            return f"bad_message_{e.code}", {}, ""
+        batch = self.batches.get(body["batch_id"])
+        if batch is None:
+            return "unknown_batch", {}, ""
+        now = time.time()
+        if batch["expires"] < now:
+            return "approval_expired", {}, ""
+        row = batch["rows"].get(body["row"])
+        if row is None:
+            return "row_not_in_batch", {}, ""
+        if now < row["not_before"]:
+            return "too_early", {}, ""
+        if body["operation"] not in self.backend.operations:
+            return "operation_not_supported", {}, ""
+        # La política se relee en cada fila: si el usuario la endureció, manda.
+        try:
+            policy = permissions.load_policy(self.data.policy_file)
+            canonical, warnings = permissions.validate_proposal(body["operation"], body["args"],
+                                                                policy)
+        except v.ValidationError as e:
+            return f"invalid_content_{e.code}", {}, ""
+        if canonical != {"operation": body["operation"], "args": body["args"]}:
+            return "not_canonical", {}, ""
+        if permissions.content_hash(canonical) != row["sha256"]:
+            return "hash_mismatch", {}, ""
+        code = batch_send_rule(body["operation"], policy.sending, policy.batches, warnings,
+                               row["reviewed"])
+        if code:
+            return code, {}, ""
+        use_id = approvals.row_use_id(body["batch_id"], body["row"])
+        self._exec_lock.acquire()
+        try:
+            if self.used.is_used(use_id):
+                code = "replay"
+            elif body["operation"] == "gmail.send":
+                # Límites antes de consumir: una fila que espera al límite (E4)
+                # no se gasta y puede salir más tarde.
+                sending = policy.sending
+                code = self.send_log.reserve(sending["max_per_hour"], sending["max_per_day"])
+            if not code and not self.used.consume(use_id, batch["expires"]):
+                code = "replay"
+        except BaseException:
+            self._exec_lock.release()
+            raise
+        if code:
+            self._exec_lock.release()
+            return code, {}, ""
+        return "ok", canonical["args"], row["sha256"]
 
     def _read_control(self) -> None:
         while True:
@@ -227,7 +377,8 @@ class ConnectorHost:
                                                       "code": code.replace("-", "_")[:64]})
                     continue
                 try:
-                    ok, result_code = self.backend.execute(body["operation"], args)
+                    with self._exec_lock:
+                        ok, result_code = self.backend.execute(body["operation"], args)
                 except Exception as e:  # el backend nunca debe tumbar el proceso
                     ok, result_code = False, "backend_error"
                     self.audit.write("backend_error", proposal_id=pid_ok, error=type(e).__name__)
