@@ -36,7 +36,7 @@ PROFILE_ERRORS = {
 
 DELIVERIES = ("gmail_web", "outlook_web", "mailto", "gmail_draft")
 DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}")
-DEFAULTS = {"delivery": DEFAULT_DELIVERY, "show_advanced": False}
+DEFAULTS = {"delivery": DEFAULT_DELIVERY, "show_advanced": False, "terms_version": ""}
 
 
 class SettingsError(Exception):
@@ -64,6 +64,9 @@ class Settings:
                 out["delivery"] = raw["delivery"]
             if isinstance(raw.get("show_advanced"), bool):
                 out["show_advanced"] = raw["show_advanced"]
+            tv = raw.get("terms_version")
+            if isinstance(tv, str) and len(tv) <= 32:
+                out["terms_version"] = tv
         return out
 
     def set_ui(self, **changes) -> dict:
@@ -72,6 +75,8 @@ class Settings:
             if k == "delivery" and val not in DELIVERIES:
                 raise SettingsError("Opción no válida.")
             if k == "show_advanced" and not isinstance(val, bool):
+                raise SettingsError("Opción no válida.")
+            if k == "terms_version" and not (isinstance(val, str) and len(val) <= 32):
                 raise SettingsError("Opción no válida.")
             if k not in DEFAULTS:
                 raise SettingsError("Ajuste desconocido.")
@@ -124,6 +129,11 @@ class Settings:
         audit = AuditLog.open(self.data.audit_dir / "config.jsonl", "config", **kwargs)
         audit.write("policy_links_changed", before=norm_before, after=after)
         return True
+
+    def accept_terms(self, version: str) -> None:
+        """Aviso de responsabilidad aceptado (Fase 6): se guarda y se audita."""
+        self.set_ui(terms_version=version)
+        self._audit().write("terms_accepted", version=version)
 
     # ------------------------------------------------------------ envío (paso 4a)
     def _audit(self):

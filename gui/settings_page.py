@@ -210,6 +210,7 @@ class SettingsPage(QWidget):
         self._build_attachments()
         self._build_audit()
         self._build_advanced()
+        self._build_about()
         self.v.addStretch(1)
         self.audit_signals = _AuditSignals()
         self.audit_signals.done.connect(self._show_audit)
@@ -431,6 +432,10 @@ class SettingsPage(QWidget):
         r.addWidget(self.save_profile_btn)
         r.addStretch(1)
         self.v.addLayout(r)
+
+    def _build_about(self) -> None:
+        from gui.legal import about_text
+        self._section("Acerca de Automato", about_text())
 
     def _build_links(self) -> None:
         self._section("Enlaces en el texto del correo",

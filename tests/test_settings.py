@@ -33,9 +33,11 @@ class SettingsStoreTests(unittest.TestCase):
         shutil.rmtree(self.data.root, ignore_errors=True)
 
     def test_ui_defaults_persist_and_reject_bad_values(self):
-        self.assertEqual(self.s.ui(), {"delivery": "gmail_web", "show_advanced": False})
+        self.assertEqual(self.s.ui(), {"delivery": "gmail_web", "show_advanced": False,
+                                     "terms_version": ""})
         self.s.set_ui(delivery="mailto", show_advanced=True)
-        self.assertEqual(Settings(self.data).ui(), {"delivery": "mailto", "show_advanced": True})
+        self.assertEqual(Settings(self.data).ui(), {"delivery": "mailto", "show_advanced": True,
+                                                   "terms_version": ""})
         for bad in ({"delivery": "ftp"}, {"show_advanced": "si"}, {"otro": 1}):
             with self.subTest(bad=bad), self.assertRaises(SettingsError):
                 self.s.set_ui(**bad)

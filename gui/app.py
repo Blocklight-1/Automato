@@ -562,6 +562,10 @@ def run(argv: list[str]) -> int:
     except QtUnavailable as exc:
         message_box(str(exc))
         return 1
+    # Aviso de responsabilidad (Fase 6): antes de arrancar los procesos.
+    from gui.legal import ensure_terms
+    if win._settings is not None and not ensure_terms(win._settings):
+        return 0
     win.show()
     ctl.start()
     return app.exec()
