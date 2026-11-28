@@ -166,6 +166,28 @@ class Settings:
         self._audit().write("policy_sending_changed", before=before, after=after)
         return True
 
+    # ------------------------------------------------------------ lotes (Fase 6, 6c)
+    BATCH_KEY_NAME = "batch-signing-key"   # el mismo que Supervisor.BATCH_KEY_NAME
+
+    def batches(self) -> dict:
+        return permissions.load_policy(self._policy_file()).batches
+
+    def set_batches(self, **changes) -> bool:
+        """Ajustes de los lotes (E1-E6, F1). Devuelve True si cambió algo.
+        Desactivar E2 borra al momento la clave persistente: las firmas
+        guardadas dejan de valer ya, sin esperar al siguiente arranque."""
+        try:
+            before, after = permissions.set_batches(self._policy_file(), **changes)
+        except v.ValidationError as e:
+            raise SettingsError(f"Valor no válido ({e.code}).") from None
+        if before == after:
+            return False
+        if before["resume_without_approval"] and not after["resume_without_approval"]:
+            from core import secrets_store
+            secrets_store.delete(self.BATCH_KEY_NAME)
+        self._audit().write("policy_batches_changed", before=before, after=after)
+        return True
+
     # ------------------------------------------------------------ adjuntos (paso 5)
     def attachments(self) -> dict:
         return permissions.load_policy(self._policy_file()).attachments

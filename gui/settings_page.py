@@ -12,9 +12,9 @@ import threading
 
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QFrame,
-                               QHBoxLayout, QLineEdit, QPushButton, QRadioButton, QScrollArea,
-                               QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
+                               QFrame, QGridLayout, QHBoxLayout, QLineEdit, QPushButton,
+                               QRadioButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from connectors.gmail import oauth
 from connectors.gmail.cli import (AUTO_ALL_DISCLAIMER, AUTO_MANUAL_NOTE, CODE_TEXT, MODE_TEXT,
@@ -60,6 +60,12 @@ GUIDE_STEPS = (
 CLIPBOARD_NOTE = ("El historial del portapapeles de Windows (Win+V) no se puede vaciar "
                   "desde Automato.")
 SAVED = "Guardado. Se aplica en el siguiente correo."
+# Fase 6 (E2): opción con riesgo, como el modo "todo sin aprobación".
+RESUME_WARNING = ("Si lo activas, la clave que firma los lotes se guarda en el Administrador de "
+                  "credenciales de Windows para poder reanudarlos al abrir Automato.\n\n"
+                  "Riesgo: un programa que se ejecute con tu usuario de Windows podría leerla y "
+                  "firmar lotes en tu nombre. Con la opción apagada, la clave solo vive en la "
+                  "memoria de Automato mientras está abierto.\n\n¿Activarlo?")
 LIMITS_NOTE = "Un error podría enviar muchos correos antes de que lo veas."
 ATTACH_TYPES = "Se admiten PDF, JPG, PNG, TXT, CSV, DOCX, XLSX y PPTX, sin macros."
 ATTACH_MB = 25
@@ -208,6 +214,7 @@ class SettingsPage(QWidget):
         self._build_profile()
         self._build_links()
         self._build_attachments()
+        self._build_batches()
         self._build_audit()
         self._build_advanced()
         self._build_about()
@@ -484,6 +491,89 @@ class SettingsPage(QWidget):
         self.att_auto.clicked.connect(
             lambda on: self._save_attachments(allow_auto_send=bool(on)))
 
+    def _build_batches(self) -> None:
+        self._section("Envíos por lotes",
+                      "Cómo se comportan los lotes que apruebas en \"Envíos por lotes\". "
+                      "Los valores de partida son los recomendados.")
+        self.b_draft = QCheckBox("Los lotes pueden enviar aunque el modo sea \"solo borradores\"")
+        self._option(self.b_draft, "Apagado: con ese modo, un lote solo crea borradores.")
+        self.b_resume = QCheckBox("Al abrir Automato, reanudar los lotes sin volver a aprobarlos")
+        self._option(self.b_resume, "Apagado: lo pendiente espera a que lo apruebes de nuevo. "
+                     "Encenderlo guarda en este equipo la clave que firma los lotes; se aplica la "
+                     "próxima vez que abras Automato.")
+        self.b_resume.clicked.connect(self._toggle_resume)
+        self.b_draft.clicked.connect(lambda on: self._save_batches(send_in_draft_mode=bool(on)))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(6)
+        self.b_fail = self._spin(50)
+        self.b_fail.setMinimum(1)
+        self.b_margin = self._spin(600)
+        self.b_margin.setSpecialValueText("Sin margen")
+        self.b_keep = self._spin(365)
+        self.b_keep.setSpecialValueText("No guardar (se borra al terminar)")
+        self.b_ai = self._spin(5000)
+        self.b_ai.setMinimum(1)
+        self.b_limit = QComboBox()
+        self.b_limit.addItem("Esperan a que haya hueco", "wait")
+        self.b_limit.addItem("Se saltan", "skip")
+        rows = (("Pausar el lote tras estos fallos seguidos", self.b_fail),
+                ("Margen antes del primer envío (s)", self.b_margin),
+                ("Filas que no caben en el límite por hora o día", self.b_limit),
+                ("Días que se guarda un lote terminado", self.b_keep),
+                ("Filas que la IA redacta como máximo por lote", self.b_ai))
+        for i, (text, w) in enumerate(rows):
+            grid.addWidget(label(text, "key"), i, 0)
+            grid.addWidget(w, i, 1)
+        grid.setColumnStretch(2, 1)
+        self.v.addLayout(grid)
+        self.v.addWidget(label("Si Google avisa de que se ha alcanzado un límite, el lote se "
+                               "pausa al momento. Un correo que falla no se reintenta solo.",
+                               "note", wrap=True))
+        self.b_fail.valueChanged.connect(lambda n: self._save_batches(pause_after_failures=n))
+        self.b_margin.valueChanged.connect(lambda n: self._save_batches(start_margin_seconds=n))
+        self.b_keep.valueChanged.connect(lambda n: self._save_batches(keep_days=n))
+        self.b_ai.valueChanged.connect(lambda n: self._save_batches(ai_max_rows=n))
+        self.b_limit.currentIndexChanged.connect(
+            lambda _i: self._save_batches(over_limit=self.b_limit.currentData()))
+
+    def _toggle_resume(self, on: bool) -> None:
+        if on and not self._ask(self, "Reanudar sin aprobar", RESUME_WARNING,
+                                "Activar", danger=True):
+            self.reload_batches()
+            return
+        self._save_batches(resume_without_approval=bool(on))
+
+    def reload_batches(self) -> None:
+        try:
+            b = self.settings.batches()
+        except Exception:  # noqa: BLE001 - política ilegible: lo muestra reload_sending
+            return
+        widgets = (self.b_draft, self.b_resume, self.b_fail, self.b_margin, self.b_keep,
+                   self.b_ai, self.b_limit)
+        for w in widgets:
+            w.blockSignals(True)
+        self.b_draft.setChecked(b["send_in_draft_mode"])
+        self.b_resume.setChecked(b["resume_without_approval"])
+        self.b_fail.setValue(b["pause_after_failures"])
+        self.b_margin.setValue(b["start_margin_seconds"])
+        self.b_keep.setValue(b["keep_days"])
+        self.b_ai.setValue(b["ai_max_rows"])
+        self.b_limit.setCurrentIndex(max(0, self.b_limit.findData(b["over_limit"])))
+        for w in widgets:
+            w.blockSignals(False)
+
+    def _save_batches(self, **changes) -> None:
+        try:
+            changed = self.settings.set_batches(**changes)
+        except SettingsError as e:
+            self.reload_batches()
+            self.fail(str(e))
+            return
+        self.reload_batches()
+        if changed:
+            self.say(SAVED)
+
     def _build_audit(self) -> None:
         self._section("Registro de seguridad",
                       "Automato apunta lo que ocurre, sin el contenido de tus correos, en "
@@ -531,6 +621,7 @@ class SettingsPage(QWidget):
         self.reload_sending()
         self.reload_profile()
         self.reload_attachments()
+        self.reload_batches()
         self.show_adv.blockSignals(True)
         self.show_adv.setChecked(ui["show_advanced"])
         self.show_adv.blockSignals(False)

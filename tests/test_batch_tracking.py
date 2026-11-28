@@ -130,3 +130,87 @@ class TrackingPanelTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BatchSettingsPageTests(unittest.TestCase):
+    """Paso 6c-2: los ajustes de lotes en Ajustes (E1-E6 y F1)."""
+
+    @classmethod
+    def setUpClass(cls):
+        qt_loader.load()
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication(["t", "-platform", "offscreen"])
+
+    def setUp(self):
+        import uuid
+        from core import permissions
+        from gui import theme
+        from gui.settings import Settings
+        from gui.settings_page import SettingsPage
+        from tests.support import new_data_paths
+        self.data = new_data_paths()
+        for d in self.data.all_dirs():
+            d.mkdir(parents=True, exist_ok=True)
+        permissions.write_default_policy(self.data.policy_file)
+        self.key = f"test-{uuid.uuid4().hex[:12]}/audit-key"
+        self.settings = Settings(self.data, self.key)
+        # Nombre de la clave de lotes propio de la prueba: nunca la real.
+        self.settings.BATCH_KEY_NAME = f"test-{uuid.uuid4().hex[:12]}/batch-key"
+        self.page = SettingsPage(self.settings, theme.TOKENS["light"], open_url=lambda u: None)
+        self.answer = True
+        self.page._ask = lambda *a, **k: self.answer
+
+    def tearDown(self):
+        import shutil
+        from core import secrets_store
+        self.page.close()
+        self.page.deleteLater()
+        self.app.processEvents()
+        secrets_store.delete(self.settings.BATCH_KEY_NAME)
+        secrets_store.delete(f"audit-anchor/{self.key}/config")
+        secrets_store.delete(self.key)
+        shutil.rmtree(self.data.root, ignore_errors=True)
+
+    def audit(self):
+        return (self.data.audit_dir / "config.jsonl").read_text(encoding="utf-8")
+
+    def test_defaults_shown(self):
+        p = self.page
+        self.assertFalse(p.b_draft.isChecked())
+        self.assertFalse(p.b_resume.isChecked())
+        self.assertEqual((p.b_fail.value(), p.b_margin.value(), p.b_keep.value(), p.b_ai.value()),
+                         (3, 30, 0, 200))
+        self.assertEqual(p.b_limit.currentData(), "wait")
+        self.assertEqual(p.b_keep.specialValueText(), "No guardar (se borra al terminar)")
+        from core.supervisor import Supervisor
+        from gui.settings import Settings
+        self.assertEqual(Settings.BATCH_KEY_NAME, Supervisor.BATCH_KEY_NAME)
+
+    def test_changes_saved_and_audited(self):
+        p = self.page
+        p.b_draft.click()
+        p.b_fail.setValue(5)
+        p.b_margin.setValue(0)
+        p.b_keep.setValue(7)
+        p.b_ai.setValue(50)
+        p.b_limit.setCurrentIndex(p.b_limit.findData("skip"))
+        b = self.settings.batches()
+        self.assertEqual((b["send_in_draft_mode"], b["pause_after_failures"],
+                          b["start_margin_seconds"], b["keep_days"], b["ai_max_rows"],
+                          b["over_limit"]), (True, 5, 0, 7, 50, "skip"))
+        self.assertIn("policy_batches_changed", self.audit())
+
+    def test_resume_needs_confirmation_and_off_deletes_key(self):
+        from core import secrets_store
+        p = self.page
+        self.answer = False
+        p.b_resume.click()
+        self.assertFalse(self.settings.batches()["resume_without_approval"])
+        self.assertFalse(p.b_resume.isChecked())
+        self.answer = True
+        p.b_resume.click()
+        self.assertTrue(self.settings.batches()["resume_without_approval"])
+        secrets_store.put(self.settings.BATCH_KEY_NAME, b"k" * 32)   # como al arrancar
+        p.b_resume.click()                                           # apagar
+        self.assertFalse(self.settings.batches()["resume_without_approval"])
+        self.assertIsNone(secrets_store.get(self.settings.BATCH_KEY_NAME))
