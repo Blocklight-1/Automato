@@ -44,7 +44,11 @@ AUDIT_BANNED = {"to", "cc", "bcc", "subject", "body", "text", "content", "email"
 AUDIT_ALLOWED = {"path"}
 # **kwargs revisados en la Fase 5: solo metadatos (proveedor, modelo, límites,
 # finish_reason, reasoning_chars) o reenvío de un envoltorio que ya se comprueba.
-AUDIT_KWARGS_ALLOWED = {"ai_gateway/cli.py", "ai_gateway/gateway.py", "connectors/host.py"}
+# gui/batches_service.py (Fase 6, paso 6a): _ConfigAudit reenvía a la cadena
+# "config" lo que escriben TableStore y table_reader, con campos explícitos que
+# esta misma prueba revisa (ids, tamaños, hashes, códigos y tipo de plantilla).
+AUDIT_KWARGS_ALLOWED = {"ai_gateway/cli.py", "ai_gateway/gateway.py", "connectors/host.py",
+                        "gui/batches_service.py"}
 
 SEND_OPERATIONS = {"gmail.create_draft", "gmail.send", "mail.open_compose"}
 

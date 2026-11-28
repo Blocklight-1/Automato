@@ -199,11 +199,12 @@ class GuiTests(unittest.TestCase):
         self.win.check_btn.click()
         self.assertEqual((len(retries), len(refreshes)), (1, 1))
 
-    def test_batches_disabled(self):
+    def test_batches_enabled(self):
+        # Fase 6 (paso 6a): la pantalla de Lotes ya existe.
         from PySide6.QtCore import Qt
         items = [self.win.nav.item(i) for i in range(self.win.nav.count())]
         batches = [i for i in items if i.data(Qt.UserRole) == "batches"][0]
-        self.assertFalse(batches.flags() & Qt.ItemIsEnabled)
+        self.assertTrue(batches.flags() & Qt.ItemIsEnabled)
 
     def test_controller_start_ok_and_failure(self):
         class FakeSup:

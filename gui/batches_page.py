@@ -1,0 +1,414 @@
+"""Pantalla "Envíos por lotes" (Fase 6). Paso 6a: tablas y plantillas.
+
+Diseño (skill frontend-design, línea de gui/theme.py):
+* Tres bloques en el orden en que se usan: tus tablas, importar una tabla y
+  plantillas. Nada de tarjetas: listas y una "hoja" como las del borrador.
+* La pieza principal es la hoja de importación: vista previa, una lista
+  desplegable por columna (propuesta a partir de las cabeceras) y un resumen
+  que dice exactamente qué fila falla y por qué, con el número de fila de Excel.
+* El archivo lo lee el proceso lector AISLADO, en un hilo: la ventana no se
+  bloquea y lo que llega es texto ya revalidado.
+"""
+from __future__ import annotations
+
+import threading
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame, QGridLayout,
+                               QHBoxLayout, QHeaderView, QLineEdit, QListWidget,
+                               QListWidgetItem, QMessageBox, QPushButton, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
+
+from core.table_reader import TableReadError
+from core.table_store import TableStoreError
+from gui import theme
+from gui.settings_page import _Scroll
+from gui.widgets import label
+
+PREVIEW_ROWS = 6
+NONE = "— ninguna —"
+ROLE_LABELS = (("email", "Correo (obligatoria)"), ("name", "Nombre"),
+               ("send_at", "Fecha y hora de envío"), ("request", "Petición para la IA"))
+
+LEAD = ("Sube una tabla con tus destinatarios para enviarles un correo a cada uno. "
+        "Las tablas se guardan cifradas en este equipo y puedes borrarlas cuando quieras.")
+EMPTY = "Aún no tienes tablas. Importa un Excel o un CSV para empezar."
+READING = "Leyendo el archivo en un proceso aislado…"
+TEMPLATES_TEXT = ("Descarga una plantilla, rellénala en Excel y súbela aquí. Así las columnas "
+                  "y las fechas tienen el formato correcto desde el principio.")
+DATES_HINT = "Fechas y horas: dd/mm/aaaa hh:mm, por ejemplo 05/12/2026 10:00."
+DELETE_ASK = ("¿Borrar la tabla «{name}»?\n\nSe borra de verdad: no se puede recuperar.")
+
+BATCH_QSS = """
+QFrame#importsheet {{ background: {surface}; border: 1px solid {line};
+    border-left: 3px solid {accent}; }}
+QTableWidget {{ background: {surface}; color: {ink}; border: 1px solid {line};
+    gridline-color: {line}; }}
+QHeaderView::section {{ background: {bg}; color: {ink2}; border: none;
+    border-bottom: 1px solid {line}; padding: 4px 6px; }}
+QComboBox {{ background: {surface}; color: {ink}; border: 1px solid {line}; padding: 4px 7px;
+    border-radius: 3px; min-width: 190px; }}
+QComboBox:focus {{ border: 1px solid {accent}; }}
+QComboBox QAbstractItemView {{ background: {surface}; color: {ink};
+    selection-background-color: {accent}; selection-color: {on_accent}; }}
+QLabel[role="count"] {{ font-family: "{display}"; font-size: 13pt; font-weight: 600; }}
+""".replace("{display}", theme.DISPLAY_FONT)
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def describe(meta: dict) -> str:
+    if meta["damaged"]:
+        return "Tabla dañada: no se puede abrir. Puedes borrarla."
+    when = datetime.fromtimestamp(meta["created"]).strftime("%d/%m/%Y")
+    return (f"{meta['name']}\n{_plural(meta['rows'], 'fila', 'filas')}, "
+            f"{_plural(meta['cols'], 'columna', 'columnas')}, guardada el {when}")
+
+
+class _Signals(QObject):
+    read_done = Signal(object, object)    # (tabla | None, mensaje de error | None)
+
+
+class BatchesPage(QWidget):
+    def __init__(self, service, tokens: dict, ask=None, ask_open=None, ask_save=None):
+        super().__init__()
+        self.service = service
+        self._ask = ask or self._ask_dialog                 # las pruebas los sustituyen
+        self._ask_open = ask_open or self._open_dialog
+        self._ask_save = ask_save or self._save_dialog
+        self._table: dict | None = None
+        self._signals = _Signals()
+        self._signals.read_done.connect(self._on_read)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = self.scroll = _Scroll()
+        scroll.setWidgetResizable(False)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
+        outer.addWidget(scroll)
+        body = QWidget()
+        body.setObjectName("content")
+        scroll.setWidget(body)
+        self.v = QVBoxLayout(body)
+        self.v.setContentsMargins(44, 34, 44, 30)
+        self.v.setSpacing(8)
+        self.v.addWidget(label("Envíos por lotes", "h1"))
+        self.v.addWidget(label(LEAD, "lead", wrap=True))
+        self.notice = label("", "info", wrap=True)
+        self.notice.hide()
+        self.v.addWidget(self.notice)
+        self.error = label("", "banner", wrap=True)
+        self.error.hide()
+        self.v.addWidget(self.error)
+        self._build_tables()
+        self._build_import()
+        self._build_templates()
+        self.v.addStretch(1)
+        self.apply_tokens(tokens)
+        self.refresh()
+
+    # ------------------------------------------------------------ montaje
+    def _section(self, title: str) -> None:
+        self.v.addSpacing(22)
+        self.v.addWidget(label(title, "h2"))
+
+    def _build_tables(self) -> None:
+        self._section("Tus tablas")
+        self.empty = label(EMPTY, "muted", wrap=True)
+        self.v.addWidget(self.empty)
+        self.list = QListWidget()
+        self.list.setAccessibleName("Tablas guardadas")
+        self.list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.list.setMinimumHeight(150)
+        self.v.addWidget(self.list)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.delete_btn = QPushButton("Borrar tabla")
+        self.delete_btn.setProperty("variant", "danger")
+        self.delete_btn.clicked.connect(self._delete)
+        row.addWidget(self.delete_btn)
+        self.v.addLayout(row)
+        self.list.itemSelectionChanged.connect(self._sync_buttons)
+
+    def _build_import(self) -> None:
+        self._section("Importar una tabla")
+        self.v.addWidget(label("Excel (.xlsx) o CSV. La primera fila debe tener los nombres de "
+                               "las columnas.", "muted", wrap=True))
+        row = QHBoxLayout()
+        self.pick_btn = QPushButton("Elegir archivo…")
+        self.pick_btn.clicked.connect(self._pick)
+        row.addWidget(self.pick_btn)
+        self.reading = label(READING, "muted")
+        self.reading.hide()
+        row.addWidget(self.reading)
+        row.addStretch(1)
+        self.v.addLayout(row)
+
+        self.sheet = QFrame()
+        self.sheet.setObjectName("importsheet")
+        sv = QVBoxLayout(self.sheet)
+        sv.setContentsMargins(18, 14, 18, 16)
+        sv.setSpacing(8)
+        self.sheet_title = label("", "h3")
+        sv.addWidget(self.sheet_title)
+        self.preview = QTableWidget()
+        self.preview.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.preview.setSelectionMode(QAbstractItemView.NoSelection)
+        self.preview.verticalHeader().setVisible(False)
+        self.preview.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.preview.setAccessibleName("Primeras filas de la tabla")
+        self.preview.setMaximumHeight(200)
+        sv.addWidget(self.preview)
+        sv.addWidget(label("¿Qué hay en cada columna?", "h3"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(6)
+        self.combos: dict[str, QComboBox] = {}
+        for i, (role, text) in enumerate(ROLE_LABELS):
+            grid.addWidget(label(text, "key"), i, 0)
+            combo = QComboBox()
+            combo.setAccessibleName(text)
+            combo.currentIndexChanged.connect(self._recheck)
+            self.combos[role] = combo
+            grid.addWidget(combo, i, 1)
+        grid.setColumnStretch(2, 1)
+        sv.addLayout(grid)
+        sv.addWidget(label(DATES_HINT, "note", wrap=True))
+        sv.addSpacing(4)
+        self.summary = label("", "count")
+        sv.addWidget(self.summary)
+        self.problems = label("", "muted", wrap=True)
+        sv.addWidget(self.problems)
+        sv.addSpacing(6)
+        name_row = QHBoxLayout()
+        name_row.addWidget(label("Nombre de la tabla", "key"))
+        self.name = QLineEdit()
+        self.name.setMaxLength(100)
+        self.name.setAccessibleName("Nombre de la tabla")
+        self.name.textChanged.connect(self._sync_buttons)
+        name_row.addWidget(self.name, 1)
+        sv.addLayout(name_row)
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        self.discard_btn = QPushButton("Descartar")
+        self.discard_btn.setProperty("variant", "quiet")
+        self.discard_btn.clicked.connect(self._discard)
+        self.save_btn = QPushButton("Guardar tabla")
+        self.save_btn.clicked.connect(self._save)
+        actions.addWidget(self.discard_btn)
+        actions.addWidget(self.save_btn)
+        sv.addLayout(actions)
+        self.sheet.hide()
+        self.v.addWidget(self.sheet)
+
+    def _build_templates(self) -> None:
+        self._section("Plantillas")
+        self.v.addWidget(label(TEMPLATES_TEXT, "muted", wrap=True))
+        row = QHBoxLayout()
+        self.xlsx_btn = QPushButton("Descargar plantilla de Excel")
+        self.xlsx_btn.setProperty("variant", "quiet")
+        self.xlsx_btn.clicked.connect(lambda: self._template("xlsx"))
+        self.csv_btn = QPushButton("Descargar plantilla CSV")
+        self.csv_btn.setProperty("variant", "quiet")
+        self.csv_btn.clicked.connect(lambda: self._template("csv"))
+        row.addWidget(self.xlsx_btn)
+        row.addWidget(self.csv_btn)
+        row.addStretch(1)
+        self.v.addLayout(row)
+
+    def apply_tokens(self, tokens: dict) -> None:
+        self.setStyleSheet(BATCH_QSS.format(**tokens) + theme.LIST_QSS.format(**tokens))
+
+    # ------------------------------------------------------------ estado
+    def _show(self, text: str = "", error: str = "") -> None:
+        self.notice.setText(text)
+        self.notice.setVisible(bool(text))
+        self.error.setText(error)
+        self.error.setVisible(bool(error))
+
+    def refresh(self) -> None:
+        self.list.clear()
+        try:
+            tables = self.service.tables()
+        except TableStoreError as e:
+            tables = []
+            self._show(error=str(e))
+        for meta in tables:
+            item = QListWidgetItem(describe(meta))
+            item.setData(Qt.UserRole, meta)
+            self.list.addItem(item)
+        self.empty.setVisible(not tables)
+        self.list.setVisible(bool(tables))
+        self._sync_buttons()
+
+    def _sync_buttons(self) -> None:
+        self.delete_btn.setEnabled(bool(self.list.selectedItems()))
+        self.delete_btn.setVisible(self.list.isVisibleTo(self) or not self.list.isHidden())
+        ok = (self._table is not None and bool(self.name.text().strip())
+              and self._mapping().get("email") is not None)
+        self.save_btn.setEnabled(ok)
+
+    # ------------------------------------------------------------ importar
+    def _pick(self) -> None:
+        path = self._ask_open()
+        if not path:
+            return
+        self._show()
+        self.pick_btn.setEnabled(False)
+        self.reading.show()
+        self._pending_name = Path(path).stem
+
+        def work():
+            try:
+                table, err = self.service.read(Path(path)), None
+            except TableReadError as e:
+                table, err = None, str(e)
+            except Exception:  # noqa: BLE001 - nunca se muestra el detalle interno
+                table, err = None, "No se ha podido leer el archivo."
+            self._signals.read_done.emit(table, err)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_read(self, table, err) -> None:
+        self.pick_btn.setEnabled(True)
+        self.reading.hide()
+        if err:
+            self._show(error=err)
+            return
+        self._table = table
+        self._fill_sheet(table)
+
+    def _fill_sheet(self, table: dict) -> None:
+        headers = table["headers"]
+        self.sheet_title.setText(f"{_plural(len(table['rows']), 'fila', 'filas')} y "
+                                 f"{_plural(len(headers), 'columna', 'columnas')}")
+        shown = table["rows"][:PREVIEW_ROWS]
+        self.preview.clear()
+        self.preview.setColumnCount(len(headers))
+        self.preview.setRowCount(len(shown))
+        self.preview.setHorizontalHeaderLabels([h or f"(columna {i + 1})"
+                                                for i, h in enumerate(headers)])
+        for r, row in enumerate(shown):
+            for c, cell in enumerate(row):
+                self.preview.setItem(r, c, QTableWidgetItem(cell))
+        suggested = self.service.suggest(table)
+        for role, combo in self.combos.items():
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem(NONE, None)
+            for i, h in enumerate(headers):
+                combo.addItem(h or f"(columna {i + 1})", i)
+            idx = combo.findData(suggested.get(role)) if role in suggested else 0
+            combo.setCurrentIndex(max(idx, 0))
+            combo.blockSignals(False)
+        self.name.setText(getattr(self, "_pending_name", "")[:100])
+        self.sheet.show()
+        self._recheck()
+
+    def _mapping(self) -> dict:
+        out = {}
+        for role, combo in self.combos.items():
+            col = combo.currentData()
+            if col is not None:
+                out[role] = col
+        return out
+
+    def _recheck(self) -> None:
+        if self._table is None:
+            return
+        mapping = self._mapping()
+        cols = list(mapping.values())
+        if "email" not in mapping:
+            self.summary.setText("Elige la columna del correo")
+            self.problems.setText("Es la única obligatoria: de ahí sale cada destinatario.")
+        elif len(set(cols)) != len(cols):
+            self.summary.setText("Hay una columna elegida dos veces")
+            self.problems.setText("Cada columna solo puede tener un papel.")
+            mapping = {}
+        else:
+            res = self.service.check(self._table, mapping)
+            self.summary.setText(f"{_plural(res['ok'], 'fila lista', 'filas listas')}"
+                                 + (f", {res['bad']} con errores" if res["bad"] else ""))
+            lines = [f"Fila {n}: {msg}" for n, msg in res["errors"]]
+            if res["more"]:
+                lines.append(f"… y {res['more']} más.")
+            if res["duplicates"]:
+                lines.append(f"{_plural(res['duplicates'], 'fila repite', 'filas repiten')} "
+                             "un correo de otra fila (se puede enviar igualmente).")
+            if res["bad"]:
+                lines.append("Las filas con errores no se enviarán. Puedes corregirlas en el "
+                             "archivo y volver a importarlo.")
+            self.problems.setText("\n".join(lines))
+        self._sync_buttons()
+
+    def _save(self) -> None:
+        mapping = self._mapping()
+        try:
+            self.service.save(self.name.text(), self._table, mapping)
+        except TableStoreError as e:
+            self._show(error=str(e))
+            return
+        name = " ".join(self.name.text().split())
+        self._discard()
+        self.refresh()
+        self._show(text=f"Tabla «{name}» guardada.")
+
+    def _discard(self) -> None:
+        self._table = None
+        self.sheet.hide()
+        self.preview.clear()
+        self._sync_buttons()
+
+    # ------------------------------------------------------------ borrar y plantillas
+    def _delete(self) -> None:
+        items = self.list.selectedItems()
+        if not items:
+            return
+        meta = items[0].data(Qt.UserRole)
+        name = meta["name"] or "dañada"
+        if not self._ask(DELETE_ASK.format(name=name)):
+            return
+        try:
+            self.service.delete(meta["id"])
+        except TableStoreError as e:
+            self._show(error=str(e))
+            return
+        self.refresh()
+        self._show(text=f"Tabla «{name}» borrada.")
+
+    def _template(self, kind: str) -> None:
+        path = self._ask_save(self.service.template_name(kind), kind)
+        if not path:
+            return
+        try:
+            self.service.write_template(kind, Path(path))
+        except OSError:
+            self._show(error="No se ha podido guardar la plantilla en esa carpeta.")
+            return
+        self._show(text=f"Plantilla guardada en {path}")
+
+    # ------------------------------------------------------------ diálogos
+    def _ask_dialog(self, text: str) -> bool:
+        box = QMessageBox(self)
+        box.setWindowTitle("Automato")
+        box.setText(text)
+        yes = box.addButton("Borrar", QMessageBox.DestructiveRole)
+        no = box.addButton("Cancelar", QMessageBox.RejectRole)
+        box.setDefaultButton(no)
+        box.exec()
+        return box.clickedButton() is yes
+
+    def _open_dialog(self) -> str:
+        path, _ = QFileDialog.getOpenFileName(self, "Elegir una tabla", str(Path.home()),
+                                              "Tablas (*.xlsx *.csv)")
+        return path
+
+    def _save_dialog(self, name: str, kind: str) -> str:
+        filt = "Excel (*.xlsx)" if kind == "xlsx" else "CSV (*.csv)"
+        path, _ = QFileDialog.getSaveFileName(self, "Guardar la plantilla",
+                                              str(Path.home() / "Documents" / name), filt)
+        return path

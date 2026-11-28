@@ -74,7 +74,7 @@ PAGES = (
     ("providers", "Proveedores de IA", "Proveedores de IA",
      "Elige la compañía de IA, el modelo y los límites, y guarda tu clave. Mientras "
      "tanto, puedes usar los comandos provider en la terminal.", True),
-    ("batches", "Envíos por lotes", "Envíos por lotes", None, False),
+    ("batches", "Envíos por lotes", "Envíos por lotes", None, True),
     ("settings", "Ajustes", "Ajustes",
      "Enlaces, adjuntos, dónde se abre el correo y opciones avanzadas. "
      "Esta pantalla llega pronto.", True),
@@ -101,6 +101,7 @@ class MainWindow(QMainWindow):
         self.settings_page = None
         self.task_page = None
         self.manual_page = None
+        self.batches_page = None
         self._close_hooks = None            # (scheduled, cancel, in_flight), desde build()
         self._close_ok = False              # ya se decidió cerrar de verdad
         self.close_wait_seconds = CLOSE_WAIT_SECONDS
@@ -134,6 +135,10 @@ class MainWindow(QMainWindow):
             elif key == "settings" and settings is not None:
                 from gui.settings_page import SettingsPage
                 page = self.settings_page = SettingsPage(settings, tokens, verify_audit)
+            elif key == "batches" and settings is not None:
+                from gui.batches_page import BatchesPage
+                from gui.batches_service import TablesService
+                page = self.batches_page = BatchesPage(TablesService(settings), tokens)
             elif key == "providers" and provider_service is not None:
                 from gui.providers_page import ProvidersPage
                 page = self.providers_page = ProvidersPage(provider_service, tokens)
@@ -356,6 +361,8 @@ class MainWindow(QMainWindow):
             self.task_page.apply_tokens(tokens)
         if self.manual_page is not None:
             self.manual_page.apply_tokens(tokens)
+        if self.batches_page is not None:
+            self.batches_page.apply_tokens(tokens)
 
     def show_starting(self) -> None:
         self.lead.setText("Poniendo en marcha las piezas de Automato…")
