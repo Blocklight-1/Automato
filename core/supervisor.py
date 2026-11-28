@@ -39,7 +39,7 @@ CONTROL_OUT_TYPES = frozenset({
     "ready", "worker_state", "task_accepted", "task_refused", "task_failed",
     "pending_added", "proposal_rejected", "approval_refused", "executed", "rejected",
     "pending_expired", "status", "connector_state", "gateway_state", "error",
-    "manual_rejected"})
+    "manual_rejected", "batch_draft_ready", "batch_draft_failed"})
 # Mensajes que el conector puede enviar al Supervisor (Fase 4: cuenta de Gmail).
 CONNECTOR_OUT_TYPES = frozenset({"gmail_auth_url", "gmail_state", "batch_registered",
                                  "batch_result"})
@@ -399,7 +399,7 @@ class Supervisor:
                 self._cond.wait(remaining)
 
     def wait_any(self, types: tuple[str, ...], since: int = 0,
-                 timeout: float = 20.0) -> tuple[str, dict]:
+                 timeout: float = 20.0, predicate=None) -> tuple[str, dict]:
         """Espera el primero de varios tipos de evento desde `since`."""
         deadline = time.monotonic() + timeout
         idx = since
@@ -408,7 +408,7 @@ class Supervisor:
                 while idx < len(self.history):
                     t, body = self.history[idx]
                     idx += 1
-                    if t in types:
+                    if t in types and (predicate is None or predicate(body)):
                         return t, body
                 if self.bridge_lost:
                     raise SupervisorError("el Bridge se ha detenido")
@@ -658,6 +658,72 @@ class Supervisor:
         self.conn_ctl.send("batch_register", {"batch_id": batch_id, "expires": expires,
                                               "token": token, "rows": rows})
         return runner
+
+    AI_ROW_TIMEOUT = 240.0
+
+    def prepare_ai_batch(self, table: dict, mapping: dict, output: str, *,
+                         context_cols: list[int] | None = None, footer: str = "",
+                         attachments: list[dict] | None = None) -> dict:
+        """Lote cuyas filas redactará la IA (paso 5). Todavía sin redactar."""
+        policy = permissions.load_policy(self.data.policy_file)
+        prepared = batches.prepare_ai(table, mapping, output, policy,
+                                      context_cols=context_cols, footer=footer,
+                                      attachments=attachments)
+        if attachments:
+            self._mark_used(attachments)
+        pending = sum(1 for r in prepared["rows"] if r["status"] == "ai_pending")
+        self.audit.write("batch_prepared", batch_id=prepared["batch_id"],
+                         operation=prepared["operation"], rows=len(prepared["rows"]),
+                         ready=0, ai_rows=pending)
+        return prepared
+
+    def cancel_ai_drafting(self) -> None:
+        self._ai_cancel.set()
+
+    def draft_ai_rows(self, prepared: dict, rows: set[int] | None = None,
+                      progress=None) -> dict:
+        """Pide a la IA, de una en una, las filas pendientes (o las que fallaron, F3).
+        Bloquea: la interfaz lo llama en un hilo. Devuelve {"ready", "failed"}."""
+        self._ai_cancel = getattr(self, "_ai_cancel", None) or threading.Event()
+        self._ai_cancel.clear()
+        policy = permissions.load_policy(self.data.policy_file)
+        todo = [r for r in prepared["rows"] if r["status"] in ("ai_pending", "ai_failed")
+                and (rows is None or r["row"] in rows)]
+        done = {"ready": 0, "failed": 0}
+        for n, r in enumerate(todo):
+            if self._ai_cancel.is_set():
+                break
+            mark = self.mark()
+            body = {"batch_id": prepared["batch_id"], "row": r["row"], "to": r["to"],
+                    "request": r["request"]}
+            if r.get("context"):
+                body["context"] = r["context"]
+            self.control.send("submit_batch_row", body)
+            try:
+                kind, msg = self.wait_any(
+                    ("batch_draft_ready", "batch_draft_failed"), since=mark,
+                    timeout=self.AI_ROW_TIMEOUT,
+                    predicate=lambda b, r=r: b.get("batch_id") == prepared["batch_id"]
+                    and b.get("row") == r["row"])
+            except SupervisorError:
+                kind, msg = "batch_draft_failed", {"code": "timeout"}
+            if kind == "batch_draft_ready":
+                batches.apply_ai_draft(prepared, r["row"], msg.get("args"), policy)
+            else:
+                batches.apply_ai_failure(prepared, r["row"], msg.get("code", "ai_failed"))
+            ok = r["status"] in ("ready", "review")
+            done["ready" if ok else "failed"] += 1
+            if progress:
+                progress(n + 1, len(todo))
+        self.audit.write("batch_ai_drafted", batch_id=prepared["batch_id"],
+                         ready=done["ready"], failed=done["failed"])
+        return done
+
+    def edit_batch_row(self, prepared: dict, row: int, subject: str, body: str) -> None:
+        """F4: corrección del usuario antes de aprobar (se valida como texto suyo)."""
+        policy = permissions.load_policy(self.data.policy_file)
+        batches.edit_row(prepared, row, subject, body, policy)
+        self.audit.write("batch_row_edited", batch_id=prepared["batch_id"], row=row)
 
     def approve_batch(self, prepared: dict, include: set[int], reviewed: set[int]) -> BatchRunner:
         """Aprobación HUMANA del lote: firma la lista (fila, hash, hora mínima) y

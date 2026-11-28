@@ -37,6 +37,10 @@ TEMPLATE_MESSAGES = {
 }
 ROW_MESSAGES = {
     "empty_field": "Una columna que usa la plantilla está vacía en esta fila.",
+    "missing_request": "Falta la petición para la IA.",
+    "ai_row_limit": "Supera el máximo de filas que la IA redacta por lote (Ajustes).",
+    "ai_pending": "La IA aún no ha redactado esta fila.",
+    "ai_failed": "La IA no ha podido redactar esta fila. Puedes reintentarlo.",
     "recipient_blocked": "El dominio del destinatario está bloqueado en Ajustes.",
     "recipient_not_allowed": "El dominio del destinatario no está en la lista permitida.",
     "too_long": "El correo resultante es demasiado largo.",
@@ -138,6 +142,104 @@ def prepare(table: dict, mapping: dict, subject_tpl: str, body_tpl: str, output:
     return {"batch_id": secrets.token_hex(16), "operation": operation, "rows": rows}
 
 
+# ------------------------------------------------------------ la IA redacta (paso 5)
+MAX_FOOTER = 2000
+MAX_CONTEXT_COLUMNS = 10
+
+
+def prepare_ai(table: dict, mapping: dict, output: str, policy: permissions.Policy, *,
+               context_cols: list[int] | None = None, footer: str = "",
+               attachments: list[dict] | None = None, now: datetime | None = None) -> dict:
+    """Lote cuyas filas redactará la IA. Cada fila válida queda "ai_pending" con su
+    petición y SOLO las columnas de contexto que eligió el usuario (F2): la IA
+    nunca ve la dirección ni el resto de la fila."""
+    if output not in OUTPUTS:
+        raise ValueError("output")
+    if "request" not in mapping:
+        raise TemplateError("empty_template")
+    headers = table["headers"]
+    cols = list(dict.fromkeys(context_cols or []))
+    if len(cols) > MAX_CONTEXT_COLUMNS or any(
+            type(c) is not int or not 0 <= c < len(headers) or c == mapping["email"]
+            for c in cols):
+        raise ValueError("context_cols")
+    if len(footer) > MAX_FOOTER:
+        raise TemplateError("template_too_long")
+    limit = policy.batches["ai_max_rows"]
+    rows, accepted = [], 0
+    for checked in validate_rows(table, mapping, now=now, require_request=True):
+        i = checked["row"]
+        cells = table["rows"][i]
+        entry = {"row": i, "status": "error", "errors": list(checked["errors"]),
+                 "warnings": list(checked["warnings"]), "send_at": checked["send_at"],
+                 "operation": OUTPUTS[output], "args": None, "sha256": None,
+                 "to": checked["email"], "source": "ai"}
+        rows.append(entry)
+        if entry["errors"]:
+            continue
+        if accepted >= limit:
+            entry["errors"] = ["ai_row_limit"]
+            continue
+        accepted += 1
+        entry["status"], entry["errors"] = "ai_pending", ["ai_pending"]
+        entry["request"] = cells[mapping["request"]].strip()
+        entry["context"] = [{"name": headers[c].strip()[:64] or f"Columna {c + 1}",
+                             "value": cells[c].strip()[:500]} for c in cols]
+    return {"batch_id": secrets.token_hex(16), "operation": OUTPUTS[output], "rows": rows,
+            "footer": footer.strip(), "attachments": list(attachments or [])}
+
+
+def _finalize(batch: dict, entry: dict, args: dict, policy: permissions.Policy) -> None:
+    if batch.get("attachments"):
+        args["attachments"] = list(batch["attachments"])
+    try:
+        canonical, warnings = permissions.validate_proposal(entry["operation"], args, policy)
+    except v.ValidationError as e:
+        entry.update(status="error", args=None, sha256=None,
+                     errors=[e.code if e.code in ROW_MESSAGES else "invalid_content"])
+        return
+    entry["args"] = canonical["args"]
+    entry["sha256"] = permissions.content_hash(canonical)
+    entry["errors"] = []
+    entry["warnings"] = [w for w in entry["warnings"] if w == "duplicate_email"] + warnings
+    entry["status"] = "review" if warnings else "ready"
+
+
+def apply_ai_draft(batch: dict, row: int, drafted: dict, policy: permissions.Policy) -> None:
+    """Texto de la IA, ya validado por el Bridge. El destinatario NO se toma de la
+    respuesta: es el de la fila. Se añade el pie del usuario (F5) y se valida
+    otra vez con la operación del lote (enviar o borrador)."""
+    entry = next(r for r in batch["rows"] if r["row"] == row)
+    if entry["status"] not in ("ai_pending", "ai_failed"):
+        return
+    if not (isinstance(drafted, dict) and drafted.get("to") == entry["to"]):
+        entry.update(status="ai_failed", errors=["ai_failed"])
+        return
+    body = drafted.get("body", "")
+    if batch.get("footer"):
+        body = body.rstrip() + "\n\n" + batch["footer"]
+    _finalize(batch, entry, {"to": entry["to"], "subject": drafted.get("subject", ""),
+                             "body": body, "origin": "ai"}, policy)
+
+
+def apply_ai_failure(batch: dict, row: int, code: str) -> None:
+    entry = next(r for r in batch["rows"] if r["row"] == row)
+    if entry["status"] in ("ai_pending", "ai_failed"):
+        entry.update(status="ai_failed", errors=["ai_failed"], ai_code=str(code)[:64])
+
+
+def edit_row(batch: dict, row: int, subject: str, body: str,
+             policy: permissions.Policy) -> None:
+    """F4: el usuario corrige el texto antes de aprobar. Pasa a ser texto suyo
+    (origen "user") y se valida de nuevo entero."""
+    entry = next(r for r in batch["rows"] if r["row"] == row)
+    if entry["status"] not in ("ready", "review", "ai_failed") or not entry.get("to"):
+        raise ValueError("row_not_editable")
+    entry["edited"] = True
+    _finalize(batch, entry, {"to": entry["to"], "subject": subject, "body": body,
+                             "origin": "user"}, policy)
+
+
 def manifest(batch: dict, include: set[int], reviewed: set[int], *, now: float,
              margin: int) -> list[dict]:
     """Filas que el usuario aprueba. Las de "review" solo si las revisó una a una.
@@ -145,7 +247,7 @@ def manifest(batch: dict, include: set[int], reviewed: set[int], *, now: float,
     out = []
     first = int(now) + margin
     for r in batch["rows"]:
-        if r["row"] not in include or r["status"] == "error":
+        if r["row"] not in include or r["status"] not in ("ready", "review"):
             continue
         if r["status"] == "review" and r["row"] not in reviewed:
             continue

@@ -60,7 +60,7 @@ class BatchSettingsTests(unittest.TestCase):
         self.assertEqual(policy().batches, {
             "send_in_draft_mode": False, "resume_without_approval": False,
             "pause_after_failures": 3, "over_limit": "wait", "start_margin_seconds": 30,
-            "keep_days": 0})
+            "keep_days": 0, "ai_max_rows": 200})
 
     def test_set_batches_validates(self):
         before, after = permissions.set_batches(self.data.policy_file, over_limit="skip",
