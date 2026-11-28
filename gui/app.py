@@ -385,6 +385,7 @@ def _make_controller():
                     prepared = sup.prepare_batch(params["table"], params["mapping"],
                                                  params["subject"], params["body"],
                                                  params["output"])
+                prepared["name"] = str(params.get("name") or "Lote")[:100]
                 self.batch_prepared.emit(prepared)
             self._batch_run(go)
 
@@ -411,6 +412,17 @@ def _make_controller():
                 runner = sup.approve_batch(prepared, set(include), set(reviewed))
                 self.batch_approved.emit(runner.batch_id)
             self._batch_run(go)
+
+        # Seguimiento (6c): rápido y sin procesos nuevos; se llama desde la ventana.
+        def batches_overview(self) -> list:
+            return self.sup.batches_overview() if self.sup is not None else []
+
+        def batch_action(self, action: str, batch_id: str) -> None:
+            if self.sup is None:
+                raise RuntimeError("Automato aún no está en marcha.")
+            {"pause": self.sup.pause_batch, "resume": self.sup.resume_batch,
+             "cancel": self.sup.cancel_batch, "forget": self.sup.forget_batch,
+             "reapprove": self.sup.reapprove_batch}[action](batch_id)
 
         def gmail_status(self) -> None:
             sup = self.sup
@@ -607,6 +619,8 @@ def build(argv: list[str], starter=None, provider_service=None):
         bp.stop_requested.connect(ctl.stop_drafting)
         bp.approve_requested.connect(ctl.approve_batch)
         bp.edit_row = ctl.edit_batch_row
+        bp.tracking.overview = ctl.batches_overview
+        bp.tracking.action = ctl.batch_action
         ctl.batch_prepared.connect(bp.on_prepared)
         ctl.batch_progress.connect(bp.on_progress)
         ctl.batch_drafted.connect(bp.on_drafted)

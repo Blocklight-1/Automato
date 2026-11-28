@@ -78,3 +78,7 @@ Automato se ofrece **"tal cual", sin garantías de ningún tipo**. Su autor **no
 - **Creador original:** Blocklight ([GitHub: Blocklight-1](https://github.com/Blocklight-1)).
 - **Repositorio original:** [ENLACE AL REPOSITORIO]
 - **Licencia:** [Apache License 2.0](LICENSE). Puedes usarlo, modificarlo y distribuirlo. Si redistribuyes Automato, con o sin cambios, debes conservar el archivo [NOTICE](NOTICE), con la atribución al creador original, y marcar los archivos que hayas modificado.
+
+## Marcas
+
+Microsoft, Excel, Outlook y Windows son marcas de Microsoft Corporation. Google y Gmail son marcas de Google LLC. NVIDIA es una marca de NVIDIA Corporation. Anthropic es una marca de Anthropic, PBC. Thunderbird es una marca de la Mozilla Foundation. Automato es un proyecto independiente y no está afiliado, patrocinado ni respaldado por ninguna de ellas.

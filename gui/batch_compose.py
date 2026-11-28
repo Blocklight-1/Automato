@@ -167,6 +167,7 @@ class ComposePanel(QFrame):
 
     def start(self, meta: dict, table: dict, mapping: dict) -> None:
         self._table, self._mapping, self._prepared = table, dict(mapping), None
+        self._name = meta["name"]
         self._reviewed.clear()
         self.title.setText(f"Preparar un envío con «{meta['name']}»")
         headers = table["headers"]
@@ -216,7 +217,7 @@ class ComposePanel(QFrame):
         self.prepare_btn.setEnabled(self._gmail and (not ai or has_request))
 
     def _prepare(self) -> None:
-        params = {"table": self._table, "mapping": self._mapping,
+        params = {"table": self._table, "mapping": self._mapping, "name": self._name,
                   "output": "send" if self.out_send.isChecked() else "draft"}
         if self.mode_ai.isChecked():
             params.update(mode="ai", footer=self.footer.toPlainText(),

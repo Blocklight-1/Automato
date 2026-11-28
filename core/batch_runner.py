@@ -46,6 +46,7 @@ class BatchRunner:
                  clock=time.time, on_change=None, saved: dict | None = None):
         self.batch_id = batch["batch_id"]
         self.operation = batch["operation"]
+        self.name = str(batch.get("name") or "Lote")[:100]
         self._args = {r["row"]: r["args"] for r in batch["rows"]}
         self.manifest = manifest
         self.rows = {m["row"]: {"status": "queued", "code": "", "not_before": m["not_before"],

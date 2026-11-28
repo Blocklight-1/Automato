@@ -33,6 +33,16 @@ TERMS_ACCEPT = "Aceptar y empezar"
 TERMS_QUIT = "Salir"
 
 
+# Aviso de marcas (2026-11-28): nombrar productos ajenos para decir con qué es
+# compatible Automato es un uso descriptivo; el aviso deja claro que no hay
+# relación con sus dueños. También en README y NOTICE.
+TRADEMARKS = ("Microsoft, Excel, Outlook y Windows son marcas de Microsoft Corporation. "
+              "Google y Gmail son marcas de Google LLC. NVIDIA es una marca de NVIDIA "
+              "Corporation. Anthropic es una marca de Anthropic, PBC. Thunderbird es una "
+              "marca de la Mozilla Foundation. Automato es un proyecto independiente y no está "
+              "afiliado, patrocinado ni respaldado por ninguna de ellas.")
+
+
 def about_text() -> str:
     text = (f"Creado por {AUTHOR} (GitHub: {AUTHOR_GITHUB}). Licencia Apache 2.0: puedes "
             "usarlo, cambiarlo y compartirlo, siempre que conserves el archivo NOTICE con "
@@ -40,7 +50,7 @@ def about_text() -> str:
             "responsabilidad.")
     if REPO_URL:
         text += f" Repositorio original: {REPO_URL}"
-    return text
+    return text + "\n\n" + TRADEMARKS
 
 
 class TermsDialog(QDialog):

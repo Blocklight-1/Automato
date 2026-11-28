@@ -635,6 +635,42 @@ class Supervisor:
                     "batch_id": bid, "expires": data["expires"], "token": token,
                     "rows": data["manifest"]})
 
+    # -- seguimiento (paso 6c) ----------------------------------------------
+    def batches_overview(self) -> list[dict]:
+        """Resumen de los lotes de esta sesión para la interfaz (sin contenido de
+        los correos: nombre del lote, estado, recuentos y próxima hora)."""
+        out = []
+        for bid, runner in list(self.batch_runners.items()):
+            snap = runner.snapshot()
+            pending = [r["not_before"] for r in snap["rows"].values()
+                       if r["status"] in ("queued", "waiting_limit")]
+            out.append({"batch_id": bid, "name": runner.name, "state": snap["state"],
+                        "pause_reason": snap["pause_reason"], "counts": snap["counts"],
+                        "total": len(snap["rows"]), "operation": runner.operation,
+                        "next_at": min(pending) if pending else None})
+        return out
+
+    def _runner(self, batch_id: str) -> BatchRunner:
+        runner = self.batch_runners.get(batch_id)
+        if runner is None:
+            raise SupervisorError("lote desconocido")
+        return runner
+
+    def pause_batch(self, batch_id: str) -> None:
+        self._runner(batch_id).pause("user")
+
+    def resume_batch(self, batch_id: str) -> None:
+        self._runner(batch_id).resume()
+
+    def cancel_batch(self, batch_id: str) -> None:
+        self._runner(batch_id).cancel()
+
+    def forget_batch(self, batch_id: str) -> None:
+        """Quita de la lista un lote terminado (su contenido ya se borró o se borra
+        según E6; esto solo lo oculta de la pantalla)."""
+        if self._runner(batch_id).state in ("done", "cancelled", "refused"):
+            self.batch_runners.pop(batch_id, None)
+
     def reapprove_batch(self, batch_id: str) -> BatchRunner:
         """Aprobación HUMANA de lo que quedó pendiente al cerrar (E2 por defecto).
         Se firma una lista nueva solo con esas filas; las que ya salieron no

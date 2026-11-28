@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame
 
 from core.table_reader import TableReadError
 from gui.batch_compose import ComposePanel
+from gui.batch_tracking import TrackingPanel
 from core.table_store import TableStoreError
 from gui import theme
 from gui.settings_page import _Scroll
@@ -83,7 +84,7 @@ class BatchesPage(QWidget):
     approve_requested = Signal(object, object, object)
 
     def __init__(self, service, tokens: dict, ask=None, ask_open=None, ask_save=None,
-                 compose_ask=None, compose_info=None):
+                 compose_ask=None, compose_info=None, tracking_ask=None):
         super().__init__()
         self.service = service
         self._ask = ask or self._ask_dialog                 # las pruebas los sustituyen
@@ -114,6 +115,8 @@ class BatchesPage(QWidget):
         self.error = label("", "banner", wrap=True)
         self.error.hide()
         self.v.addWidget(self.error)
+        self.tracking = TrackingPanel(ask=tracking_ask)
+        self.v.addWidget(self.tracking)
         self._build_tables()
         self.compose = ComposePanel(service.settings, ask=compose_ask, info=compose_info)
         self.compose.prepare_requested.connect(self.prepare_requested.emit)
@@ -422,7 +425,8 @@ class BatchesPage(QWidget):
 
     def on_approved(self, batch_id: str) -> None:
         self.compose.on_approved(batch_id)
-        self._show(text="Lote aprobado. Los correos saldrán según lo previsto; puedes "
+        self.tracking.refresh()
+        self._show(text="Lote aprobado. Sigue su avance en \"Envíos en curso\": puedes "
                         "pausarlo o cancelarlo mientras tanto.")
 
     @property
