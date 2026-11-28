@@ -15,11 +15,12 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLineEdit, QListWidget,
                                QListWidgetItem, QPushButton, QVBoxLayout)
 
+from core.i18n import N_, t, tn
 from core.table_store import TableStoreError
 from gui.widgets import label
 
-EMPTY = "No hay tablas guardadas. Impórtalas en \"Envíos por lotes\"."
-NO_EMAIL_COLUMN = "Esta tabla no tiene asignada la columna del correo."
+EMPTY = N_("No hay tablas guardadas. Impórtalas en \"Envíos por lotes\".")
+NO_EMAIL_COLUMN = N_("Esta tabla no tiene asignada la columna del correo.")
 
 
 class ContactsDialog(QDialog):
@@ -28,29 +29,29 @@ class ContactsDialog(QDialog):
         self.service = service
         self.chosen: str | None = None
         self._contacts: list[dict] = []
-        self.setWindowTitle("Agenda")
+        self.setWindowTitle(t("Agenda"))
         self.setModal(True)
         self.resize(460, 480)
         v = QVBoxLayout(self)
         v.setContentsMargins(20, 18, 20, 16)
         v.setSpacing(8)
-        v.addWidget(label("Elegir un destinatario", "h2"))
+        v.addWidget(label(t("Elegir un destinatario"), "h2"))
         self.tables = QComboBox()
-        self.tables.setAccessibleName("Tabla")
+        self.tables.setAccessibleName(t("Tabla"))
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Buscar por nombre o correo")
-        self.search.setAccessibleName("Buscar contacto")
+        self.search.setPlaceholderText(t("Buscar por nombre o correo"))
+        self.search.setAccessibleName(t("Buscar contacto"))
         self.list = QListWidget()
-        self.list.setAccessibleName("Contactos")
+        self.list.setAccessibleName(t("Contactos"))
         self.note = label("", "note", wrap=True)
         for w in (self.tables, self.search, self.list, self.note):
             v.addWidget(w)
         row = QHBoxLayout()
         row.addStretch(1)
-        cancel = QPushButton("Cancelar")
+        cancel = QPushButton(t("Cancelar"))
         cancel.setProperty("variant", "quiet")
         cancel.clicked.connect(self.reject)
-        self.use_btn = QPushButton("Usar este correo")
+        self.use_btn = QPushButton(t("Usar este correo"))
         self.use_btn.clicked.connect(self._use)
         row.addWidget(cancel)
         row.addWidget(self.use_btn)
@@ -64,7 +65,7 @@ class ContactsDialog(QDialog):
         for meta in [m for m in service.tables() if not m["damaged"]]:
             self.tables.addItem(meta["name"], meta["id"])
         if self.tables.count() == 0:
-            self.note.setText(EMPTY)
+            self.note.setText(t(EMPTY))
             self.tables.setEnabled(False)
             self.search.setEnabled(False)
         self._load()
@@ -75,12 +76,12 @@ class ContactsDialog(QDialog):
         if table_id:
             try:
                 self._contacts, skipped = self.service.contacts(table_id)
-                self.note.setText(f"{skipped} filas sin un correo válido no aparecen."
+                self.note.setText(t("{n} filas sin un correo válido no aparecen.", n=skipped)
                                   if skipped else "")
             except TableStoreError as e:
                 self.note.setText(str(e))
             except KeyError:
-                self.note.setText(NO_EMAIL_COLUMN)
+                self.note.setText(t(NO_EMAIL_COLUMN))
         self._filter()
 
     def _filter(self) -> None:

@@ -14,50 +14,54 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QListWidget, QLis
                                QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
 from core.batch_runner import PAUSE_REASONS
+from core.i18n import N_, t, tn
+from core.i18n import t as tr
 from gui.widgets import label
 
 STATE_TEXT = {
-    "registering": "Comprobando la aprobación…",
-    "running": "En marcha",
-    "paused": "En pausa",
-    "needs_approval": "Pendiente: Automato se cerró y hay que volver a aprobarlo",
-    "done": "Terminado",
-    "cancelled": "Cancelado",
-    "refused": "No se ha podido registrar el lote. Vuelve a prepararlo.",
+    "registering": N_("Comprobando la aprobación…"),
+    "running": N_("En marcha"),
+    "paused": N_("En pausa"),
+    "needs_approval": N_("Pendiente: Automato se cerró y hay que volver a aprobarlo"),
+    "done": N_("Terminado"),
+    "cancelled": N_("Cancelado"),
+    "refused": N_("No se ha podido registrar el lote. Vuelve a prepararlo."),
 }
-UNCERTAIN = ("Los correos \"dudosos\" pudieron salir o no: revisa Enviados y Borradores en "
+UNCERTAIN = N_("Los correos \"dudosos\" pudieron salir o no: revisa Enviados y Borradores en "
              "Gmail antes de repetirlos. Automato nunca los reintenta solo.")
-CANCEL_ASK = ("¿Cancelar el lote «{name}»?\n\nLos correos que aún no han salido no se "
+CANCEL_ASK = N_("¿Cancelar el lote «{name}»?\n\nLos correos que aún no han salido no se "
               "enviarán. Los que ya salieron no se pueden recuperar.")
-REAPPROVE_ASK = ("¿Volver a aprobar los {n} correos pendientes de «{name}»?\n\nSon los mismos "
+REAPPROVE_ASK = N_("¿Volver a aprobar los {n} correos pendientes de «{name}»?\n\nSon los mismos "
                  "que aprobaste; los que ya salieron no se repiten.")
 REFRESH_MS = 2000
-
-
-def _n(n: int, one: str, many: str) -> str:
-    return f"{n} {one if n == 1 else many}"
 
 
 def describe(b: dict) -> str:
     c = b["counts"]
     pending = c.get("queued", 0) + c.get("waiting_limit", 0) + c.get("sending", 0)
-    verb = "enviados" if b["operation"] == "gmail.send" else "borradores creados"
-    parts = [f"{c.get('sent', 0)} de {b['total']} {verb}"]
+    sent, total = c.get("sent", 0), b["total"]
+    if b["operation"] == "gmail.send":
+        parts = [t("{sent} de {total} enviados", sent=sent, total=total)]
+    else:
+        parts = [t("{sent} de {total} borradores creados", sent=sent, total=total)]
     if pending:
-        parts.append(_n(pending, "pendiente", "pendientes"))
+        parts.append(tn("1 pendiente", "{n} pendientes", pending))
     if c.get("waiting_limit"):
-        parts.append(f"{c['waiting_limit']} esperando al límite")
-    for key, one, many in (("failed", "fallido", "fallidos"), ("uncertain", "dudoso", "dudosos"),
-                           ("skipped", "saltado", "saltados"),
-                           ("cancelled", "cancelado", "cancelados")):
+        parts.append(t("{n} esperando al límite", n=c["waiting_limit"]))
+    for key, text in (
+            ("failed", lambda n: tn("1 fallido", "{n} fallidos", n)),
+            ("uncertain", lambda n: tn("1 dudoso", "{n} dudosos", n)),
+            ("skipped", lambda n: tn("1 saltado", "{n} saltados", n)),
+            ("cancelled", lambda n: tn("1 cancelado", "{n} cancelados", n))):
         if c.get(key):
-            parts.append(_n(c[key], one, many))
-    state = STATE_TEXT.get(b["state"], b["state"])
+            parts.append(text(c[key]))
+    state = tr(STATE_TEXT.get(b["state"], b["state"]))
     if b["state"] == "paused":
-        state += ": " + PAUSE_REASONS.get(b["pause_reason"], "").rstrip(".").lower()
+        state += ": " + tr(PAUSE_REASONS.get(b["pause_reason"], "")).rstrip(".").lower()
     line2 = ", ".join(parts)
     if b.get("next_at") and b["state"] in ("running", "paused", "needs_approval"):
-        line2 += ". Próximo: " + datetime.fromtimestamp(b["next_at"]).strftime("%d/%m %H:%M")
+        line2 += t(". Próximo: {when}",
+                   when=datetime.fromtimestamp(b["next_at"]).strftime("%d/%m %H:%M"))
     return f"{b['name']}: {state}\n{line2}"
 
 
@@ -71,26 +75,26 @@ class TrackingPanel(QWidget):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(8)
         v.addSpacing(22)
-        v.addWidget(label("Envíos en curso", "h2"))
+        v.addWidget(label(t("Envíos en curso"), "h2"))
         self.list = QListWidget()
-        self.list.setAccessibleName("Lotes aprobados")
+        self.list.setAccessibleName(t("Lotes aprobados"))
         self.list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.list.setMinimumHeight(110)
         self.list.itemSelectionChanged.connect(self._sync)
         v.addWidget(self.list)
-        self.uncertain = label(UNCERTAIN, "warnbox", wrap=True)
+        self.uncertain = label(tr(UNCERTAIN), "warnbox", wrap=True)
         v.addWidget(self.uncertain)
         self.error = label("", "banner", wrap=True)
         self.error.hide()
         v.addWidget(self.error)
         row = QHBoxLayout()
-        self.pause_btn = QPushButton("Pausar")
+        self.pause_btn = QPushButton(t("Pausar"))
         self.pause_btn.setProperty("variant", "quiet")
-        self.resume_btn = QPushButton("Reanudar")
-        self.reapprove_btn = QPushButton("Volver a aprobar")
-        self.forget_btn = QPushButton("Quitar de la lista")
+        self.resume_btn = QPushButton(t("Reanudar"))
+        self.reapprove_btn = QPushButton(t("Volver a aprobar"))
+        self.forget_btn = QPushButton(t("Quitar de la lista"))
         self.forget_btn.setProperty("variant", "quiet")
-        self.cancel_btn = QPushButton("Cancelar el lote")
+        self.cancel_btn = QPushButton(t("Cancelar el lote"))
         self.cancel_btn.setProperty("variant", "danger")
         for b, act in ((self.pause_btn, "pause"), (self.resume_btn, "resume"),
                        (self.reapprove_btn, "reapprove"), (self.forget_btn, "forget"),
@@ -157,17 +161,17 @@ class TrackingPanel(QWidget):
         b = self._selected()
         if b is None:
             return
-        if act == "cancel" and not self._ask(CANCEL_ASK.format(name=b["name"]), "Cancelar el lote"):
+        if act == "cancel" and not self._ask(tr(CANCEL_ASK, name=b["name"]), t("Cancelar el lote")):
             return
         if act == "reapprove":
             c = b["counts"]
             n = c.get("queued", 0) + c.get("waiting_limit", 0)
-            if not self._ask(REAPPROVE_ASK.format(n=n, name=b["name"]), "Volver a aprobar"):
+            if not self._ask(tr(REAPPROVE_ASK, n=n, name=b["name"]), t("Volver a aprobar")):
                 return
         try:
             self.action(act, b["batch_id"])
         except Exception as e:  # noqa: BLE001 - se muestra al usuario
-            self.error.setText(str(e) or "No se ha podido hacer.")
+            self.error.setText(str(e) or t("No se ha podido hacer."))
             self.error.show()
             return
         self.error.hide()
@@ -178,7 +182,7 @@ class TrackingPanel(QWidget):
         box.setWindowTitle("Automato")
         box.setText(text)
         yes = box.addButton(yes_label, QMessageBox.AcceptRole)
-        no = box.addButton("No", QMessageBox.RejectRole)
+        no = box.addButton(t("No"), QMessageBox.RejectRole)
         box.setDefaultButton(no)
         box.exec()
         return box.clickedButton() is yes

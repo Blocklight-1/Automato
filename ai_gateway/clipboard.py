@@ -13,6 +13,8 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes as wt
 
+from core.i18n import t
+
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 user32.OpenClipboard.argtypes = [wt.HWND]
@@ -34,14 +36,14 @@ class ClipboardError(Exception):
 def take_text() -> str:
     """Devuelve el texto del portapapeles y lo vacía."""
     if not user32.OpenClipboard(None):
-        raise ClipboardError("No se pudo abrir el portapapeles.")
+        raise ClipboardError(t("No se pudo abrir el portapapeles."))
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
         if not handle:
-            raise ClipboardError("El portapapeles no contiene texto.")
+            raise ClipboardError(t("El portapapeles no contiene texto."))
         ptr = kernel32.GlobalLock(handle)
         if not ptr:
-            raise ClipboardError("No se pudo leer el portapapeles.")
+            raise ClipboardError(t("No se pudo leer el portapapeles."))
         try:
             text = ctypes.wstring_at(ptr)
         finally:

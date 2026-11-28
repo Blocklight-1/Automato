@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
+from core.i18n import N_
+
 MAX_LINK = 2000
 
 VIAS = {
@@ -30,9 +32,9 @@ VIAS = {
 }
 
 LABELS = {
-    "gmail_web": "Gmail en el navegador",
-    "outlook_web": "Outlook en el navegador",
-    "mailto": "tu programa de correo",
+    "gmail_web": N_("Gmail en el navegador"),
+    "outlook_web": N_("Outlook en el navegador"),
+    "mailto": N_("tu programa de correo"),
 }
 
 UNDOCUMENTED = frozenset({"gmail_web", "outlook_web"})

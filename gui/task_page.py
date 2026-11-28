@@ -19,41 +19,42 @@ from PySide6.QtWidgets import (QFormLayout, QFrame, QHBoxLayout, QPlainTextEdit,
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from core import compose_links
+from core.i18n import N_, t, tn
 from core.result_texts import gui_text
 from gui import theme
 from gui.attachments_box import (ATTACHMENT_ERRORS, BUSY_TEXT, NOTE_AI, AttachmentsBox,
-                                 human_size)
+                                 human_size, translate)
 from gui.widgets import SendingLine, label
 
 APPROVE_DELAY = 3          # segundos con el botón de aprobar bloqueado
 MAX_TASK_CHARS = 8000      # igual que config/defaults.json (el Bridge lo vuelve a comprobar)
 
 OPERATIONS = {
-    "gmail.create_draft": "Crear un borrador en Gmail. No se envía nada.",
-    "gmail.send": "Enviar este correo desde tu cuenta de Gmail. No se puede deshacer.",
+    "gmail.create_draft": N_("Crear un borrador en Gmail. No se envía nada."),
+    "gmail.send": N_("Enviar este correo desde tu cuenta de Gmail. No se puede deshacer."),
 }
-OPERATION_AUTO = ("Enviar este correo desde tu cuenta de Gmail cuando llegue a cero, salvo "
-                  "que pulses Deshacer.")
-SEND_WARNING = "Se ENVIARÁ al aprobar, desde tu cuenta de Gmail. No se puede deshacer."
-AUTO_NOTE = "Modo sin aprobación activo. Puedes cambiarlo en Ajustes."
-HELD_PREFIX = "Este correo no se envía solo. "
-LATE_TEXT = "Demasiado tarde: ya se está enviando"
+OPERATION_AUTO = N_("Enviar este correo desde tu cuenta de Gmail cuando llegue a cero, salvo "
+                    "que pulses Deshacer.")
+SEND_WARNING = N_("Se ENVIARÁ al aprobar, desde tu cuenta de Gmail. No se puede deshacer.")
+AUTO_NOTE = N_("Modo sin aprobación activo. Puedes cambiarlo en Ajustes.")
+HELD_PREFIX = N_("Este correo no se envía solo. ")
+LATE_TEXT = N_("Demasiado tarde: ya se está enviando")
 
 # Nombres de los datos que el Bridge rellena solo, en palabras del usuario.
-FILLED_NAMES = {"name": "nombre", "company": "empresa", "role": "cargo"}
+FILLED_NAMES = {"name": N_("nombre"), "company": N_("empresa"), "role": N_("cargo")}
 # Resultados en los que no se sabe si el correo salió: no se ofrece repetir.
 UNCERTAIN = frozenset({"gmail_unavailable", "gmail_send_uncertain"})
 
 # Tras estos fallos la copia congelada ya no vale: hay que volver a adjuntar.
 RESET_ATTACHMENTS = frozenset({"attachment_missing", "attachment_mismatch"})
 
-NOTHING = {"gmail.send": "No se ha enviado nada.",
-           "mail.open_compose": "No se ha abierto nada."}
-NOT_DONE = {"gmail.send": "No se ha enviado", "mail.open_compose": "No se ha abierto"}
+NOTHING = {"gmail.send": N_("No se ha enviado nada."),
+           "mail.open_compose": N_("No se ha abierto nada.")}
+NOT_DONE = {"gmail.send": N_("No se ha enviado"), "mail.open_compose": N_("No se ha abierto")}
 
 
 def nothing(op: str) -> str:
-    return NOTHING.get(op, "No se ha creado nada.")
+    return t(NOTHING.get(op, N_("No se ha creado nada.")))
 
 
 def review_form(p: dict) -> str:
@@ -69,7 +70,7 @@ def review_form(p: dict) -> str:
 
 
 def count_text(n: int) -> str:
-    return "1 adjunto" if n == 1 else f"{n} adjuntos"
+    return tn("1 adjunto", "{n} adjuntos", n)
 
 
 def describe(p: dict, auto: bool = False) -> str:
@@ -77,70 +78,70 @@ def describe(p: dict, auto: bool = False) -> str:
     atts = p["args"].get("attachments")
     n = len(atts) if isinstance(atts, list) else 0
     if n and p["operation"] == "gmail.create_draft":
-        return f"Crear un borrador en Gmail con {count_text(n)}. No se envía nada."
+        return t("Crear un borrador en Gmail con {count}. No se envía nada.", count=count_text(n))
     if n and p["operation"] == "gmail.send":
         if auto:
-            return OPERATION_AUTO + f" Lleva {count_text(n)}."
-        return ("Enviar este correo desde tu cuenta de Gmail, con " + count_text(n) +
-                ". No se puede deshacer.")
+            return t(OPERATION_AUTO) + " " + t("Lleva {count}.", count=count_text(n))
+        return t("Enviar este correo desde tu cuenta de Gmail, con {count}. No se puede "
+                 "deshacer.", count=count_text(n))
     if auto and p["operation"] == "gmail.send":
-        return OPERATION_AUTO
+        return t(OPERATION_AUTO)
     if p["operation"] == "mail.open_compose":
         via = p["args"].get("via", "")
-        text = (f"Abrir el correo en {compose_links.LABELS.get(via, via)} para que lo "
-                "revises y pulses Enviar. Automato no lo envía.")
+        text = t("Abrir el correo en {where} para que lo revises y pulses Enviar. Automato no "
+                 "lo envía.", where=t(compose_links.LABELS.get(via, via)))
         if via in compose_links.UNDOCUMENTED:
-            text += (" Este enlace no está documentado oficialmente; si deja de funcionar, "
-                     "elige otra opción en Ajustes.")
+            text += " " + t("Este enlace no está documentado oficialmente; si deja de funcionar, "
+                            "elige otra opción en Ajustes.")
         return text
-    return OPERATIONS.get(p["operation"], p["operation"])
+    return t(OPERATIONS.get(p["operation"], p["operation"]))
 
 TASK_ERRORS = {
-    "provider:timeout": "El modelo no respondió a tiempo. Si razona antes de contestar, "
-                        "súbele el tiempo en Proveedores de IA, en Respuestas.",
-    "provider:max_tokens_reached": "El modelo se quedó sin tokens antes de terminar. Súbelos "
-                                   "en Proveedores de IA, en Respuestas.",
-    "provider:empty_content": "El modelo respondió sin texto. Prueba otra vez u otro modelo.",
-    "provider:content_filtered": "El filtro de contenido del proveedor bloqueó la respuesta.",
-    "provider:rate_limited": "El proveedor está limitando las peticiones. Espera un momento.",
-    "provider:unauthorized": "El proveedor rechaza la clave. Cámbiala en Proveedores de IA.",
-    "provider:connection_failed": "No se pudo conectar con el proveedor. Revisa tu conexión.",
-    "rate_limited_minute": "Has llegado al límite de peticiones por minuto. Espera un poco.",
-    "rate_limited_day": "Has llegado al límite de peticiones de hoy (Proveedores de IA).",
-    "model_output_invalid": "El modelo no devolvió un borrador con el formato esperado. "
-                            "Prueba otra vez u otro modelo.",
-    "no_recipient": "Tu texto no incluye la dirección de correo del destinatario. "
-                    "Escríbela, por ejemplo ana@empresa.es.",
-    "recipient_not_in_task": "La IA propuso un destinatario que no aparece en tu texto. Por "
-                             "seguridad se ha descartado.",
-    "link_not_allowed": "El texto contiene un enlace y los enlaces están bloqueados.",
-    "link_scheme_not_allowed": "El texto contiene un enlace y los enlaces están bloqueados.",
-    "invisible_char": "El texto contiene caracteres invisibles, que están bloqueados.",
-    "daily_limit_reached": "Has llegado al número máximo de borradores de hoy.",
-    "too_many_pending": "Hay demasiadas propuestas esperando tu decisión.",
-    "too_many_proposals": "La IA hizo demasiados intentos con esta petición.",
-    "task_too_long": f"La petición es demasiado larga (máximo {MAX_TASK_CHARS} caracteres).",
-    "worker_unavailable": "La IA no está disponible ahora mismo. Mira el estado en Inicio.",
-    "worker_stopped": "La IA se detuvo mientras redactaba. Prueba otra vez.",
-    "no_provider_configured": "No hay ninguna IA elegida. Configúrala en Proveedores de IA.",
-    "api_key_missing": "Falta la clave del proveedor. Guárdala en Proveedores de IA.",
-    "timeout": "La IA no terminó a tiempo. Prueba otra vez.",
-    "bad_email": "La dirección del destinatario no es válida. Escribe una sola dirección, "
-                 "como ana@empresa.es.",
-    "recipient_blocked": "Ese dominio está bloqueado en las reglas de seguridad.",
-    "recipient_not_allowed": "Ese dominio no está entre los permitidos en las reglas de "
-                             "seguridad.",
-    "empty_text": "El asunto y el texto no pueden estar vacíos.",
-    "forbidden_char": "Hay caracteres no permitidos (de control). Quítalos y vuelve a probar.",
-    "newline_not_allowed": "El destinatario y el asunto deben ir en una sola línea.",
-    "bad_length": "Algún campo es demasiado largo o demasiado corto.",
-    "code_detected": "El texto contiene algo que parece código (HTML, scripts u órdenes) y "
-                     "está bloqueado.",
-    "manual_timeout": "Automato no respondió a tiempo al comprobar el correo. Prueba otra vez.",
-    "too_long_for_link": "El correo es demasiado largo para abrirlo con un enlace. Acórtalo.",
-    "send_decision_timeout": "Automato no pudo confirmar cómo se enviaría este correo. Por "
-                             "seguridad se ha descartado: no se ha enviado nada.",
-    "bad_delivery": "La opción para abrir el correo no es válida. Revísala en Ajustes.",
+    "provider:timeout": N_("El modelo no respondió a tiempo. Si razona antes de contestar, "
+                           "súbele el tiempo en Proveedores de IA, en Respuestas."),
+    "provider:max_tokens_reached": N_("El modelo se quedó sin tokens antes de terminar. Súbelos "
+                                      "en Proveedores de IA, en Respuestas."),
+    "provider:empty_content": N_("El modelo respondió sin texto. Prueba otra vez u otro modelo."),
+    "provider:content_filtered": N_("El filtro de contenido del proveedor bloqueó la respuesta."),
+    "provider:rate_limited": N_("El proveedor está limitando las peticiones. Espera un momento."),
+    "provider:unauthorized": N_("El proveedor rechaza la clave. Cámbiala en Proveedores de IA."),
+    "provider:connection_failed": N_("No se pudo conectar con el proveedor. Revisa tu conexión."),
+    "rate_limited_minute": N_("Has llegado al límite de peticiones por minuto. Espera un poco."),
+    "rate_limited_day": N_("Has llegado al límite de peticiones de hoy (Proveedores de IA)."),
+    "model_output_invalid": N_("El modelo no devolvió un borrador con el formato esperado. "
+                               "Prueba otra vez u otro modelo."),
+    "no_recipient": N_("Tu texto no incluye la dirección de correo del destinatario. "
+                       "Escríbela, por ejemplo ana@empresa.es."),
+    "recipient_not_in_task": N_("La IA propuso un destinatario que no aparece en tu texto. Por "
+                                "seguridad se ha descartado."),
+    "link_not_allowed": N_("El texto contiene un enlace y los enlaces están bloqueados."),
+    "link_scheme_not_allowed": N_("El texto contiene un enlace y los enlaces están bloqueados."),
+    "invisible_char": N_("El texto contiene caracteres invisibles, que están bloqueados."),
+    "daily_limit_reached": N_("Has llegado al número máximo de borradores de hoy."),
+    "too_many_pending": N_("Hay demasiadas propuestas esperando tu decisión."),
+    "too_many_proposals": N_("La IA hizo demasiados intentos con esta petición."),
+    "task_too_long": N_("La petición es demasiado larga (máximo {max} caracteres)."),
+    "worker_unavailable": N_("La IA no está disponible ahora mismo. Mira el estado en Inicio."),
+    "worker_stopped": N_("La IA se detuvo mientras redactaba. Prueba otra vez."),
+    "no_provider_configured": N_("No hay ninguna IA elegida. Configúrala en Proveedores de IA."),
+    "api_key_missing": N_("Falta la clave del proveedor. Guárdala en Proveedores de IA."),
+    "timeout": N_("La IA no terminó a tiempo. Prueba otra vez."),
+    "bad_email": N_("La dirección del destinatario no es válida. Escribe una sola dirección, "
+                    "como ana@empresa.es."),
+    "recipient_blocked": N_("Ese dominio está bloqueado en las reglas de seguridad."),
+    "recipient_not_allowed": N_("Ese dominio no está entre los permitidos en las reglas de "
+                                "seguridad."),
+    "empty_text": N_("El asunto y el texto no pueden estar vacíos."),
+    "forbidden_char": N_("Hay caracteres no permitidos (de control). Quítalos y vuelve a probar."),
+    "newline_not_allowed": N_("El destinatario y el asunto deben ir en una sola línea."),
+    "bad_length": N_("Algún campo es demasiado largo o demasiado corto."),
+    "code_detected": N_("El texto contiene algo que parece código (HTML, scripts u órdenes) y "
+                        "está bloqueado."),
+    "manual_timeout": N_("Automato no respondió a tiempo al comprobar el correo. Prueba otra vez."),
+    "too_long_for_link": N_("El correo es demasiado largo para abrirlo con un enlace. Acórtalo."),
+    "send_decision_timeout": N_("Automato no pudo confirmar cómo se enviaría este correo. Por "
+                                "seguridad se ha descartado: no se ha enviado nada."),
+    "bad_delivery": N_("La opción para abrir el correo no es válida. Revísala en Ajustes."),
 }
 TASK_ERRORS.update(ATTACHMENT_ERRORS)
 
@@ -150,35 +151,42 @@ def attachment_lines(atts) -> str:
     archivo es un dato no fiable."""
     out = []
     for a in atts if isinstance(atts, list) else []:
-        out.append(f"{a['name']}\n{human_size(a['size'])} · {str(a['type']).upper()} · "
-                   f"huella {a['sha256'][:12]}")
+        out.append(t("{name}\n{size} · {type} · huella {sha}", name=a["name"],
+                     size=human_size(a["size"]), type=str(a["type"]).upper(),
+                     sha=a["sha256"][:12]))
     return "\n\n".join(out)
 
 WARNINGS = {
-    "possible_prompt_injection": "El texto contiene frases típicas para manipular a la IA "
-                                 "(\"ignora las instrucciones\", \"ya aprobado\"...). Léelo con "
-                                 "atención.",
-    "mixed_scripts": "Hay palabras que mezclan alfabetos distintos: podrían imitar a otras.",
-    "placeholders_to_fill": "Hay datos entre corchetes, como [TU NOMBRE], que tendrás que "
-                            "rellenar antes de enviar el correo.",
-    "connector_unavailable": "La conexión con Gmail no está disponible ahora mismo.",
-    "too_long_for_link": "Este correo es demasiado largo para abrirlo con un enlace (unos "
-                         "2 000 caracteres una vez codificado). No se puede aprobar así: "
-                         "acórtalo y vuelve a intentarlo.",
+    "possible_prompt_injection": N_("El texto contiene frases típicas para manipular a la IA "
+                                    "(\"ignora las instrucciones\", \"ya aprobado\"...). Léelo con "
+                                    "atención."),
+    "mixed_scripts": N_("Hay palabras que mezclan alfabetos distintos: podrían imitar a otras."),
+    "placeholders_to_fill": N_("Hay datos entre corchetes, como [TU NOMBRE], que tendrás que "
+                               "rellenar antes de enviar el correo."),
+    "connector_unavailable": N_("La conexión con Gmail no está disponible ahora mismo."),
+    "too_long_for_link": N_("Este correo es demasiado largo para abrirlo con un enlace (unos "
+                            "2 000 caracteres una vez codificado). No se puede aprobar así: "
+                            "acórtalo y vuelve a intentarlo."),
 }
 
 BLOCKING = frozenset({"too_long_for_link"})
 
 
+def _tr(text: str) -> str:
+    return translate(text, max=MAX_TASK_CHARS)
+
+
 def explain(code: str) -> str:
     code = str(code)
     if code in TASK_ERRORS:
-        return TASK_ERRORS[code]
+        return _tr(TASK_ERRORS[code])
     base = code.split("@")[0]
     if base.startswith("code_detected"):
-        return TASK_ERRORS["code_detected"]
+        return _tr(TASK_ERRORS["code_detected"])
     base = base.split(":")[-1]
-    return TASK_ERRORS.get(base, f"No se ha podido preparar (motivo: {code}).")
+    if base in TASK_ERRORS:
+        return _tr(TASK_ERRORS[base])
+    return t("No se ha podido preparar (motivo: {code}).", code=code)
 
 
 def _sheet_text(read_only: bool = True) -> QPlainTextEdit:
@@ -199,19 +207,19 @@ class TaskPage(QWidget):
     attach_stage = Signal(str)    # ruta de un archivo que el usuario quiere adjuntar
     attach_discard = Signal(str)  # huella de un adjunto que quitó
 
-    TITLE = "Pedir un correo a la IA"
-    REVIEW_TITLE = "Revisa el borrador"
-    REVIEW_LEAD = ("Lee el borrador. Si lo apruebas, Automato lo firma y lo entrega tal cual: "
-                   "nadie puede cambiarlo después.")
-    REVIEW_TITLE_SEND = "Revisa el correo antes de enviarlo"
-    REVIEW_LEAD_SEND = ("Lee el correo. Si lo apruebas, Automato lo firma y lo envía tal cual: "
-                        "nadie puede cambiarlo después.")
-    REVIEW_TITLE_AUTO = "Se enviará automáticamente"
-    REVIEW_LEAD_AUTO = ("Tu modo de envío no pide aprobación: el correo sale solo al llegar a "
-                        "cero. Pulsa Deshacer si no quieres enviarlo.")
-    AGAIN = "Pedir otro correo"
-    ASKED = "Tu petición"
-    BACK = "Volver a mi petición"
+    TITLE = N_("Pedir un correo a la IA")
+    REVIEW_TITLE = N_("Revisa el borrador")
+    REVIEW_LEAD = N_("Lee el borrador. Si lo apruebas, Automato lo firma y lo entrega tal cual: "
+                     "nadie puede cambiarlo después.")
+    REVIEW_TITLE_SEND = N_("Revisa el correo antes de enviarlo")
+    REVIEW_LEAD_SEND = N_("Lee el correo. Si lo apruebas, Automato lo firma y lo envía tal cual: "
+                          "nadie puede cambiarlo después.")
+    REVIEW_TITLE_AUTO = N_("Se enviará automáticamente")
+    REVIEW_LEAD_AUTO = N_("Tu modo de envío no pide aprobación: el correo sale solo al llegar a "
+                          "cero. Pulsa Deshacer si no quieres enviarlo.")
+    AGAIN = N_("Pedir otro correo")
+    ASKED = N_("Tu petición")
+    BACK = N_("Volver a mi petición")
     TAG = "task"                  # a qué pantalla responde el controlador al preparar adjuntos
     ATTACH_NOTE = NOTE_AI
 
@@ -230,10 +238,10 @@ class TaskPage(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(44, 34, 44, 30)
         v.setSpacing(10)
-        self.title = label(self.TITLE, "h1")
+        self.title = label(t(self.TITLE), "h1")
         self.awaiting: str | None = None
         self.blocked = False
-        self.approve_text = "Aprobar borrador"
+        self.approve_text = t("Aprobar borrador")
         self.last_via: str | None = None
         v.addWidget(self.title)
         self.sending_line = SendingLine(settings, only_auto=True)
@@ -257,9 +265,9 @@ class TaskPage(QWidget):
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(10)
-        lead = label("Describe qué necesitas y para quién. Escribe tú la dirección del "
-                     "destinatario: la IA solo puede usar direcciones que aparezcan en tu "
-                     "texto.", "lead", wrap=True)
+        lead = label(t("Describe qué necesitas y para quién. Escribe tú la dirección del "
+                       "destinatario: la IA solo puede usar direcciones que aparezcan en tu "
+                       "texto."), "lead", wrap=True)
         lead.setMaximumWidth(640)
         v.addWidget(lead)
         self.error = label("", "banner", wrap=True)
@@ -268,9 +276,9 @@ class TaskPage(QWidget):
         v.addWidget(self.error)
         self.task = QPlainTextEdit()
         self.task.setPlaceholderText(
-            "Por ejemplo: Escribe a ana.garcia@empresa.es para pedirle el presupuesto de la "
-            "reforma del local antes del viernes. Tono cordial.")
-        self.task.setAccessibleName("Petición para la IA")
+            t("Por ejemplo: Escribe a ana.garcia@empresa.es para pedirle el presupuesto de la "
+              "reforma del local antes del viernes. Tono cordial."))
+        self.task.setAccessibleName(t("Petición para la IA"))
         self.task.setMaximumWidth(760)
         self.task.setMinimumHeight(180)
         self.task.setMaximumHeight(300)
@@ -288,7 +296,7 @@ class TaskPage(QWidget):
         v.addWidget(w2)
         v.addWidget(self._make_attachments())
         brow = QHBoxLayout()
-        self.send_btn = QPushButton("Pedir borrador")
+        self.send_btn = QPushButton(t("Pedir borrador"))
         self.send_btn.clicked.connect(self._send)
         brow.addWidget(self.send_btn)
         brow.addStretch(1)
@@ -319,12 +327,12 @@ class TaskPage(QWidget):
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 8, 0, 0)
         v.setSpacing(8)
-        self.working_head = label("La IA está redactando", "h2")
+        self.working_head = label(t("La IA está redactando"), "h2")
         v.addWidget(self.working_head)
         self.elapsed = label("", "muted")
         v.addWidget(self.elapsed)
         v.addSpacing(14)
-        v.addWidget(label(self.ASKED, "h3"))
+        v.addWidget(label(t(self.ASKED), "h3"))
         self.asked = label("", "muted", wrap=True)
         self.asked.setMaximumWidth(640)
         v.addWidget(self.asked)
@@ -336,10 +344,10 @@ class TaskPage(QWidget):
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(10)
-        self.review_lead = label(self.REVIEW_LEAD, "lead", wrap=True)
+        self.review_lead = label(t(self.REVIEW_LEAD), "lead", wrap=True)
         self.review_lead.setMaximumWidth(640)
         v.addWidget(self.review_lead)
-        self.send_warn = label(SEND_WARNING, "banner", wrap=True)
+        self.send_warn = label(t(SEND_WARNING), "banner", wrap=True)
         self.send_warn.setMaximumWidth(760)
         v.addWidget(self.send_warn)
         self.held_box = label("", "warnbox", wrap=True)
@@ -362,8 +370,8 @@ class TaskPage(QWidget):
         self.s_to = label("")
         self.s_subject = label("", wrap=True)
         self.s_subject.setProperty("role", "subject")
-        head.addRow(label("Para", "key"), self.s_to)
-        head.addRow(label("Asunto", "key"), self.s_subject)
+        head.addRow(label(t("Para"), "key"), self.s_to)
+        head.addRow(label(t("Asunto"), "key"), self.s_subject)
         sv.addLayout(head)
         rule = QFrame()
         rule.setObjectName("rule")
@@ -373,7 +381,7 @@ class TaskPage(QWidget):
         sv.addSpacing(4)
         self.s_body = _sheet_text()
         self.s_body.setObjectName("sheetbody")
-        self.s_body.setAccessibleName("Cuerpo del borrador")
+        self.s_body.setAccessibleName(t("Cuerpo del borrador"))
         sv.addWidget(self.s_body, 1)
         body.addWidget(self.sheet, 1)
         # --- lo que apruebas
@@ -382,50 +390,50 @@ class TaskPage(QWidget):
         cv = QVBoxLayout(side)
         cv.setContentsMargins(0, 0, 0, 0)
         cv.setSpacing(6)
-        self.a_head = label("Lo que apruebas", "h3")
+        self.a_head = label(t("Lo que apruebas"), "h3")
         cv.addWidget(self.a_head)
         self.a_op = label("", wrap=True)
         cv.addWidget(self.a_op)
         cv.addSpacing(6)
-        cv.addWidget(label("Destinatario", "key"))
+        cv.addWidget(label(t("Destinatario"), "key"))
         self.a_to = label("", wrap=True)
         cv.addWidget(self.a_to)
         cv.addSpacing(6)
-        cv.addWidget(label("Lo escribió", "key"))
+        cv.addWidget(label(t("Lo escribió"), "key"))
         self.a_origin = label("")
         cv.addWidget(self.a_origin)
         self.a_filled = label("", "note", wrap=True)
         cv.addWidget(self.a_filled)
-        self.a_att_head = label("Adjuntos", "key")
+        self.a_att_head = label(t("Adjuntos"), "key")
         cv.addWidget(self.a_att_head)
         self.a_att = label("", wrap=True)
         cv.addWidget(self.a_att)
         cv.addSpacing(6)
-        cv.addWidget(label("Huella del contenido", "key"))
+        cv.addWidget(label(t("Huella del contenido"), "key"))
         self.a_sha = label("")
         cv.addWidget(self.a_sha)
-        self.a_sha_note = label("Identifica este texto exacto. Si cambiara una sola letra, "
-                                "la aprobación dejaría de valer.", "note", wrap=True)
+        self.a_sha_note = label(t("Identifica este texto exacto. Si cambiara una sola letra, "
+                                  "la aprobación dejaría de valer."), "note", wrap=True)
         cv.addWidget(self.a_sha_note)
         cv.addSpacing(6)
         self.a_expires = label("", "muted", wrap=True)
         cv.addWidget(self.a_expires)
         self.a_count = label("", "h2", wrap=True)
         cv.addWidget(self.a_count)
-        self.auto_note = label(AUTO_NOTE, "warn", wrap=True)
+        self.auto_note = label(t(AUTO_NOTE), "warn", wrap=True)
         cv.addWidget(self.auto_note)
         cv.addSpacing(12)
-        self.approve_btn = QPushButton("Aprobar borrador")
+        self.approve_btn = QPushButton(t("Aprobar borrador"))
         self.approve_btn.setAutoDefault(False)
         self.approve_btn.setDefault(False)
         self.approve_btn.clicked.connect(self._approve)
         cv.addWidget(self.approve_btn)
-        self.undo_btn = QPushButton("Deshacer (no enviar)")
+        self.undo_btn = QPushButton(t("Deshacer (no enviar)"))
         self.undo_btn.setAutoDefault(False)
         self.undo_btn.setDefault(False)
         self.undo_btn.clicked.connect(self._undo)
         cv.addWidget(self.undo_btn)
-        self.reject_btn = QPushButton("Rechazar")
+        self.reject_btn = QPushButton(t("Rechazar"))
         self.reject_btn.setProperty("variant", "quiet")
         self.reject_btn.setAutoDefault(False)
         self.reject_btn.clicked.connect(self._reject)
@@ -447,9 +455,9 @@ class TaskPage(QWidget):
         v.addWidget(self.done_text)
         v.addSpacing(12)
         row = QHBoxLayout()
-        again = QPushButton(self.AGAIN)
+        again = QPushButton(t(self.AGAIN))
         again.clicked.connect(lambda: self.show_compose(keep_text=False))
-        self.retry_btn = QPushButton(self.BACK)
+        self.retry_btn = QPushButton(t(self.BACK))
         self.retry_btn.setProperty("variant", "quiet")
         self.retry_btn.clicked.connect(self._back)
         row.addWidget(again)
@@ -473,7 +481,7 @@ class TaskPage(QWidget):
         if not keep_text:
             self.task.clear()
             self.att_box.clear(discard=True)
-        self.title.setText(self.TITLE)
+        self.title.setText(t(self.TITLE))
         self.error.setText(error or "")
         self.error.setVisible(bool(error))
         self.refresh_info()
@@ -485,13 +493,13 @@ class TaskPage(QWidget):
         who, wait = self.info()
         self.wait_max = wait
         if who:
-            self.who.setText(f"Redacta {who}. Espera máxima: {self._fmt(wait)}.")
+            self.who.setText(t("Redacta {who}. Espera máxima: {wait}.", who=who, wait=self._fmt(wait)))
         else:
-            self.who.setText("No hay ninguna IA elegida: configúrala en Proveedores de IA.")
+            self.who.setText(t("No hay ninguna IA elegida: configúrala en Proveedores de IA."))
         self._on_task_changed()
 
     def show_working(self, text: str) -> None:
-        self.title.setText(self.TITLE)
+        self.title.setText(t(self.TITLE))
         self.asked.setText(text)
         self.started_at = time.monotonic()
         self.stack.setCurrentIndex(1)
@@ -507,37 +515,37 @@ class TaskPage(QWidget):
         self.undo_state = None
         self.result_ctx = {"op": op, "auto": auto}
         if auto:
-            self.title.setText(self.REVIEW_TITLE_AUTO)
-            self.review_lead.setText(self.REVIEW_LEAD_AUTO)
+            self.title.setText(t(self.REVIEW_TITLE_AUTO))
+            self.review_lead.setText(t(self.REVIEW_LEAD_AUTO))
         elif send:
-            self.title.setText(self.REVIEW_TITLE_SEND)
-            self.review_lead.setText(self.REVIEW_LEAD_SEND)
+            self.title.setText(t(self.REVIEW_TITLE_SEND))
+            self.review_lead.setText(t(self.REVIEW_LEAD_SEND))
         else:
-            self.title.setText(self.REVIEW_TITLE)
-            self.review_lead.setText(self.REVIEW_LEAD)
-        warns = [WARNINGS.get(w, w) for w in p.get("warnings", [])]
+            self.title.setText(t(self.REVIEW_TITLE))
+            self.review_lead.setText(t(self.REVIEW_LEAD))
+        warns = [t(WARNINGS.get(w, w)) for w in p.get("warnings", [])]
         self.warn.setText("\n".join(warns))
         self.warn.setVisible(bool(warns))
         self.send_warn.setVisible(form in ("approve", "held"))
         held = form == "held"
         if held:
             code = (p.get("send_decision") or {}).get("code")
-            self.held_box.setText(HELD_PREFIX + (gui_text(code) or f"motivo: {code}"))
+            self.held_box.setText(t(HELD_PREFIX) + (gui_text(code) or t("motivo: {code}", code=code)))
         self.held_box.setVisible(held)
         self.s_to.setText(args["to"])
         self.s_subject.setText(args["subject"])
         self.s_body.setPlainText(args["body"])
-        self.a_head.setText("Lo que se enviará" if auto else "Lo que apruebas")
+        self.a_head.setText(t("Lo que se enviará") if auto else t("Lo que apruebas"))
         self.a_op.setText(describe(p, auto))
         self.blocked = bool(BLOCKING & set(p.get("warnings", [])))
-        self.approve_text = ("Aprobar y abrir" if op == "mail.open_compose"
-                             else "Aprobar y enviar" if send else "Aprobar borrador")
+        self.approve_text = (t("Aprobar y abrir") if op == "mail.open_compose"
+                             else t("Aprobar y enviar") if send else t("Aprobar borrador"))
         self.a_to.setText(args["to"])
-        self.a_origin.setText("Tú" if args.get("origin") == "user" else "La IA")
+        self.a_origin.setText(t("Tú") if args.get("origin") == "user" else t("La IA"))
         filled = p.get("filled")
-        names = [FILLED_NAMES[n] for n in filled
+        names = [t(FILLED_NAMES[n]) for n in filled
                  if isinstance(n, str) and n in FILLED_NAMES] if isinstance(filled, list) else []
-        self.a_filled.setText("Rellenado con tus datos (" + ", ".join(names) + ")"
+        self.a_filled.setText(t("Rellenado con tus datos ({names})", names=", ".join(names))
                               if names else "")
         self.a_filled.setVisible(bool(names))
         atts = attachment_lines(args.get("attachments"))
@@ -554,7 +562,7 @@ class TaskPage(QWidget):
         self.approve_btn.setEnabled(False)
         self.reject_btn.setEnabled(True)
         self.undo_btn.setEnabled(auto)
-        self.undo_btn.setText("Deshacer (no enviar)")
+        self.undo_btn.setText(t("Deshacer (no enviar)"))
         self.unlock_at = time.monotonic() + APPROVE_DELAY
         if auto:
             seconds = (p.get("send_decision") or {}).get("seconds") or 0
@@ -569,7 +577,7 @@ class TaskPage(QWidget):
         self.tick.stop()
         self.proposal = None
         self.undo_state = None
-        self.title.setText(self.TITLE)
+        self.title.setText(t(self.TITLE))
         self.done_head.setText(head)
         self.done_text.setText(text)
         self.retry_btn.setVisible(retry)
@@ -591,9 +599,9 @@ class TaskPage(QWidget):
         code = body.get("code")
         if kind == "rejected":
             if auto:
-                self.show_done("Envío cancelado", "No se ha enviado nada.", retry=True)
+                self.show_done(t("Envío cancelado"), t("No se ha enviado nada."), retry=True)
             else:
-                self.show_done("Rechazado", nothing(op), retry=True)
+                self.show_done(t("Rechazado"), nothing(op), retry=True)
             return
         if kind == "pending_expired":
             self._expired()
@@ -604,44 +612,44 @@ class TaskPage(QWidget):
                     "gmail.create_draft": "gmail_unavailable"}.get(op, code)
         if kind == "executed" and body.get("ok"):
             if code == "opened":
-                where = compose_links.LABELS.get(self.last_via or "", "tu correo")
-                self.show_done(f"Abierto en {where}",
-                               "Revísalo allí y pulsa Enviar cuando quieras. Automato no lo ha "
-                               "enviado. El texto queda en el historial del navegador.")
+                where = t(compose_links.LABELS.get(self.last_via or "", N_("tu correo")))
+                self.show_done(t("Abierto en {where}", where=where),
+                               t("Revísalo allí y pulsa Enviar cuando quieras. Automato no lo ha "
+                                 "enviado. El texto queda en el historial del navegador."))
             elif code == "sent":
                 if auto:
-                    self.show_done("Correo enviado automáticamente",
-                                   "Salió al acabar el margen para deshacer. Lo tienes en "
-                                   "Enviados de Gmail.")
+                    self.show_done(t("Correo enviado automáticamente"),
+                                   t("Salió al acabar el margen para deshacer. Lo tienes en "
+                                     "Enviados de Gmail."))
                 else:
-                    self.show_done("Correo enviado", "Gmail lo ha aceptado. Lo tienes en "
-                                   "Enviados de Gmail.")
+                    self.show_done(t("Correo enviado"), t("Gmail lo ha aceptado. Lo tienes en "
+                                                   "Enviados de Gmail."))
             elif code in (None, "", "draft_created"):
-                self.show_done("Borrador creado", "Está en tus borradores de Gmail. Revísalo "
-                               "allí antes de enviarlo.")
+                self.show_done(t("Borrador creado"), t("Está en tus borradores de Gmail. Revísalo "
+                                                 "allí antes de enviarlo."))
             else:
-                self.show_done("Hecho", gui_text(code) or f"Operación completada ({code}).")
+                self.show_done(t("Hecho"), gui_text(code) or t("Operación completada ({code}).", code=code))
             return
         code = code or kind
         self.reset_attachments = code in RESET_ATTACHMENTS
         text = gui_text(code)
         if code in UNCERTAIN:
-            self.show_done("Resultado incierto", text)       # sin "Volver": evita duplicarlo
+            self.show_done(t("Resultado incierto"), text)       # sin "Volver": evita duplicarlo
         else:
-            self.show_done(NOT_DONE.get(op, "No se ha creado"),
-                           text or f"Automato no ha completado la operación "
-                                   f"(motivo: {code}). {nothing(op)}", retry=True)
+            self.show_done(t(NOT_DONE.get(op, N_("No se ha creado"))),
+                           text or t("Automato no ha completado la operación (motivo: {code}). "
+                                     "{nothing}", code=code, nothing=nothing(op)), retry=True)
 
     def on_undo_done(self, proposal_id: str, ok: bool) -> None:
         if self.form != "auto" or self.awaiting is None or proposal_id != self.awaiting:
             return
         if ok:
             self.awaiting = None
-            self.show_done("Envío cancelado", "No se ha enviado nada.", retry=True)
+            self.show_done(t("Envío cancelado"), t("No se ha enviado nada."), retry=True)
         else:
             self.undo_state = "late"
             self.undo_btn.setEnabled(False)
-            self.a_count.setText(LATE_TEXT)
+            self.a_count.setText(t(LATE_TEXT))
 
     # ------------------------------------------------------------ acciones
     def _back(self) -> None:
@@ -654,10 +662,10 @@ class TaskPage(QWidget):
     def _send(self) -> None:
         text = self.task.toPlainText().strip()
         if not text:
-            self.show_compose(error="Escribe primero qué correo necesitas.")
+            self.show_compose(error=t("Escribe primero qué correo necesitas."))
             return
         if self.att_box.busy():
-            self.show_compose(error=BUSY_TEXT)
+            self.show_compose(error=t(BUSY_TEXT))
             return
         self.show_working(text)
         self.submit.emit(text)
@@ -673,7 +681,7 @@ class TaskPage(QWidget):
         self.approve_btn.setEnabled(False)
         self.reject_btn.setEnabled(False)
         self.tick.stop()
-        self.a_expires.setText("Firmando y entregando…")
+        self.a_expires.setText(t("Firmando y entregando…"))
         self.awaiting = pid
         self.last_via = self.proposal["args"].get("via")
         self.approve.emit(pid)
@@ -684,7 +692,7 @@ class TaskPage(QWidget):
             return
         self.undo_state = "pending"
         self.undo_btn.setEnabled(False)
-        self.a_count.setText("Cancelando…")
+        self.a_count.setText(t("Cancelando…"))
         self.undo.emit(self.proposal["proposal_id"])
 
     def _reject(self) -> None:
@@ -693,12 +701,12 @@ class TaskPage(QWidget):
         pid = self.proposal["proposal_id"]
         op = self.proposal["operation"]
         self.reject.emit(pid)
-        self.show_done("Rechazado", nothing(op), retry=True)
+        self.show_done(t("Rechazado"), nothing(op), retry=True)
 
     def _expired(self) -> None:
         op = self.proposal["operation"] if self.proposal else self.result_ctx["op"]
-        self.show_done("Caducado", "Pasaron 5 minutos sin aprobarlo, así que la propuesta ya "
-                       "no vale. " + nothing(op), retry=True)
+        self.show_done(t("Caducado"), t("Pasaron 5 minutos sin aprobarlo, así que la propuesta ya "
+                                        "no vale.") + " " + nothing(op), retry=True)
 
     # ------------------------------------------------------------ reloj
     @staticmethod
@@ -710,29 +718,30 @@ class TaskPage(QWidget):
         page = self.stack.currentIndex()
         if page == 1:
             el = time.monotonic() - self.started_at
-            self.elapsed.setText(f"Lleva {self._fmt(el)}. Como máximo, {self._fmt(self.wait_max)}.")
+            self.elapsed.setText(t("Lleva {elapsed}. Como máximo, {max}.", elapsed=self._fmt(el),
+                                   max=self._fmt(self.wait_max)))
         elif page == 2 and self.proposal is not None and self.form == "auto":
             # Solo dibuja: el temporizador real es del Supervisor.
             left = self.send_deadline - time.monotonic()
             if left > 0:
                 if self.undo_state is None:
                     n = math.ceil(left)
-                    self.a_count.setText(f"Se envía en {n // 60}:{n % 60:02d}")
+                    self.a_count.setText(t("Se envía en {time}", time=f"{n // 60}:{n % 60:02d}"))
             else:
                 self.undo_btn.setEnabled(False)
                 if self.undo_state is None:
-                    self.a_count.setText("Enviando…")
+                    self.a_count.setText(t("Enviando…"))
         elif page == 2 and self.proposal is not None:
             left = self.proposal["expires"] - time.time()
             if left <= 0:
                 self._expired()
                 return
-            self.a_expires.setText(f"Caduca en {int(left) // 60}:{int(left) % 60:02d} si no "
-                                   "decides.")
+            self.a_expires.setText(t("Caduca en {time} si no decides.",
+                                     time=f"{int(left) // 60}:{int(left) % 60:02d}"))
             lock = self.unlock_at - time.monotonic()
             if self.blocked:
                 self.approve_btn.setEnabled(False)
-                self.approve_btn.setText("No se puede aprobar")
+                self.approve_btn.setText(t("No se puede aprobar"))
             elif lock > 0:
                 self.approve_btn.setEnabled(False)
                 self.approve_btn.setText(f"{self.approve_text} ({int(lock) + 1})")
@@ -742,6 +751,6 @@ class TaskPage(QWidget):
 
     def _on_task_changed(self) -> None:
         n = len(self.task.toPlainText())
-        self.count.setText(f"{n} de {MAX_TASK_CHARS} caracteres")
+        self.count.setText(t("{n} de {max} caracteres", n=n, max=MAX_TASK_CHARS))
         who, _ = self.info()
         self.send_btn.setEnabled(bool(who) and 0 < n <= MAX_TASK_CHARS)

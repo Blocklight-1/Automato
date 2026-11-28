@@ -22,6 +22,7 @@ from ai_gateway import providers_config as pc
 from ai_gateway.cli import CliError, ProviderCli
 from ai_gateway.rate_limit import RateLimiter
 from core import paths, secrets_store, winsec
+from core.i18n import t
 
 CREATE_NO_WINDOW = 0x08000000
 
@@ -140,10 +141,10 @@ class ProviderService:
     def list_models(self, pid: str) -> list[str]:
         """Pide la lista en un proceso aparte, que termina al responder."""
         if not pc.PROVIDER_ID.fullmatch(pid):
-            raise ServiceError("Identificador de proveedor no válido.")
+            raise ServiceError(t("Identificador de proveedor no válido."))
         cfg = pc.load(self.data.config_dir)
         if pid not in cfg.data["providers"]:
-            raise ServiceError("Ese proveedor ya no existe.")
+            raise ServiceError(t("Ese proveedor ya no existe."))
         wait = pc.effective_limits(cfg.limits, cfg.provider(pid))["timeout_seconds"] + 20
         cmd = [sys.executable, "-I", "-B", str(paths.CODE_ROOT / "ai_gateway" / "models_child.py"),
                pid, "--data-root", str(self.data.root)]
@@ -154,17 +155,17 @@ class ProviderService:
                                  env=winsec.sanitized_env(), cwd=str(paths.CODE_ROOT),
                                  creationflags=CREATE_NO_WINDOW, stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
-            raise ServiceError("El proveedor no respondió a tiempo.") from None
+            raise ServiceError(t("El proveedor no respondió a tiempo.")) from None
         lines = res.stdout.decode("utf-8", "replace").strip().splitlines()
         try:
             out = json.loads(lines[-1])
         except (IndexError, ValueError):
-            raise ServiceError("No se pudo obtener la lista de modelos.") from None
+            raise ServiceError(t("No se pudo obtener la lista de modelos.")) from None
         if not out.get("ok"):
-            raise ServiceError(friendly(str(out.get("error", "Error desconocido."))))
+            raise ServiceError(friendly(str(out.get("error", t("Error desconocido.")))))
         models = out.get("models")
         if not isinstance(models, list) or not all(isinstance(m, str) for m in models):
-            raise ServiceError("La lista de modelos no tiene el formato esperado.")
+            raise ServiceError(t("La lista de modelos no tiene el formato esperado."))
         return [m for m in models if pc.MODEL_ID.fullmatch(m)]
 
     @staticmethod

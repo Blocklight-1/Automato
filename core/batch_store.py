@@ -19,6 +19,7 @@ import time
 
 from common.ipc import canonical_dumps
 from core import paths, secrets_store, winsec
+from core.i18n import t
 from core.table_store import TableStoreError, dpapi_protect, dpapi_unprotect
 
 KEY_PREFIX = "batches"
@@ -35,13 +36,13 @@ class BatchStore:
 
     def _path(self, batch_id: str, suffix: str):
         if not (isinstance(batch_id, str) and _ID.fullmatch(batch_id)):
-            raise TableStoreError("not_found", "No se encuentra el lote.")
+            raise TableStoreError("not_found", t("No se encuentra el lote."))
         return self.dir / f"{batch_id}{suffix}"
 
     def _key(self, batch_id: str) -> bytes:
         key = secrets_store.get(self._key_name(batch_id))
         if key is None:
-            raise TableStoreError("damaged", "El lote está dañado o se borró a medias.")
+            raise TableStoreError("damaged", t("El lote está dañado o se borró a medias."))
         return key
 
     def _write(self, path, obj: dict, key: bytes) -> None:
@@ -53,13 +54,13 @@ class BatchStore:
         try:
             raw = path.read_bytes()
         except OSError:
-            raise TableStoreError("not_found", "No se encuentra el lote.") from None
+            raise TableStoreError("not_found", t("No se encuentra el lote.")) from None
         try:
             obj = json.loads(dpapi_unprotect(raw, key).decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
-            raise TableStoreError("damaged", "El lote está dañado.") from None
+            raise TableStoreError("damaged", t("El lote está dañado.")) from None
         if not isinstance(obj, dict):
-            raise TableStoreError("damaged", "El lote está dañado.")
+            raise TableStoreError("damaged", t("El lote está dañado."))
         return obj
 
     # -------------------------------------------------------------- público

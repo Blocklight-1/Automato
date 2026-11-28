@@ -14,6 +14,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QWidget
 
+from core.i18n import t
 from gui import theme
 
 
@@ -42,7 +43,7 @@ class SendingLine(QWidget):
         row.setContentsMargins(0, 0, 0, 0)
         self.line = label("", "muted", wrap=True)
         self.line.setMaximumWidth(520)
-        self.btn = QPushButton("Pausar envíos automáticos")
+        self.btn = QPushButton(t("Pausar envíos automáticos"))
         self.btn.setProperty("variant", "quiet")
         self.btn.clicked.connect(self.toggle)
         row.addWidget(self.line)
@@ -65,17 +66,17 @@ class SendingLine(QWidget):
         try:
             s = self.settings.sending()
         except Exception:  # noqa: BLE001 - política ilegible: se avisa en Ajustes
-            self.line.setText("Envío: no se pudo leer la política de seguridad.")
+            self.line.setText(t("Envío: no se pudo leer la política de seguridad."))
             self.btn.hide()
             self.setVisible(True)
             return
-        text = "Envío: " + MODE_TEXT[s["mode"]].split(" — ")[0]
+        text = t("Envío: {mode}", mode=t(MODE_TEXT[s["mode"]]).split(" — ")[0])
         if s["paused"]:
-            text += ". En pausa: no se enviará nada automáticamente."
+            text += t(". En pausa: no se enviará nada automáticamente.")
         self.line.setText(text)
         self._set_role("warn" if s["paused"] else "muted")
-        self.btn.setText("Reanudar envíos automáticos" if s["paused"]
-                         else "Pausar envíos automáticos")
+        self.btn.setText(t("Reanudar envíos automáticos") if s["paused"]
+                         else t("Pausar envíos automáticos"))
         auto = s["mode"] in ("auto_manual", "auto_all")
         self.btn.setVisible(s["paused"] or auto)
         self.setVisible(not self.only_auto or s["paused"] or auto)
@@ -85,7 +86,7 @@ class SendingLine(QWidget):
             paused = self.settings.sending()["paused"]
             self.settings.set_sending(paused=not paused)
         except Exception as e:  # noqa: BLE001 - SettingsError u otro: se muestra en la línea
-            self.line.setText(f"No se pudo cambiar la pausa: {e}")
+            self.line.setText(t("No se pudo cambiar la pausa: {error}", error=e))
             return
         self.refresh()
         self.changed.emit()
@@ -112,7 +113,7 @@ class CustodyChain(QWidget):
         self.tokens = theme.TOKENS["light"]
         self.setMinimumHeight(250)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setAccessibleName("Cadena de custodia")
+        self.setAccessibleName(t("Cadena de custodia"))
 
     def set_tokens(self, tokens: dict) -> None:
         self.tokens = tokens

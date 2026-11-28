@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 from common.ipc import strict_loads
 from core import validation as v
+from core.i18n import N_
 
 DIALECTS = ("openai_compatible", "anthropic")
 TOKEN_PARAMS = ("max_tokens", "max_completion_tokens")
@@ -50,14 +51,14 @@ PRESETS = {
     "openai": {"name": "OpenAI", "dialect": "openai_compatible",
                "base_url": "https://api.openai.com/v1",
                "token_param": "max_completion_tokens", "json_mode": True, "requires_key": True},
-    "gemini": {"name": "Google Gemini (compatibilidad OpenAI, beta)",
+    "gemini": {"name": N_("Google Gemini (compatibilidad OpenAI, beta)"),
                "dialect": "openai_compatible",
                "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
                "token_param": "max_tokens", "json_mode": False, "requires_key": True},
     "anthropic": {"name": "Anthropic (Claude)", "dialect": "anthropic",
                   "base_url": "https://api.anthropic.com/v1",
                   "token_param": "max_tokens", "json_mode": False, "requires_key": True},
-    "ollama": {"name": "Ollama (local)", "dialect": "openai_compatible",
+    "ollama": {"name": N_("Ollama (local)"), "dialect": "openai_compatible",
                "base_url": "http://127.0.0.1:11434/v1",
                "token_param": "max_tokens", "json_mode": False, "requires_key": False},
 }
@@ -102,13 +103,13 @@ CONFIG_SCHEMA = v.Obj(required={
 # (GET /models) no dice de qué tipo es cada modelo, así que solo se puede
 # deducir por el nombre: es una ayuda, no una garantía, y por eso solo se avisa.
 NON_CHAT_KINDS = (
-    ("lectura de documentos (OCR)", re.compile(r"ocr|parse|deplot")),
-    ("embeddings", re.compile(r"embed|retriever|(?:^|[/_-])(?:e5|bge|gte)(?:[_-]|$)")),
-    ("reranking", re.compile(r"rerank")),
-    ("filtro de seguridad", re.compile(r"guard|safety|shield")),
-    ("imagen", re.compile(r"diffusion|sdxl|flux|dall-e|imagen|image-gen")),
-    ("audio", re.compile(r"whisper|(?:^|[/_-])(?:tts|asr|stt)(?:[_-]|$)|parakeet|canary|audio")),
-    ("puntuación (reward)", re.compile(r"reward")),
+    (N_("lectura de documentos (OCR)"), re.compile(r"ocr|parse|deplot")),
+    (N_("embeddings"), re.compile(r"embed|retriever|(?:^|[/_-])(?:e5|bge|gte)(?:[_-]|$)")),
+    (N_("reranking"), re.compile(r"rerank")),
+    (N_("filtro de seguridad"), re.compile(r"guard|safety|shield")),
+    (N_("imagen"), re.compile(r"diffusion|sdxl|flux|dall-e|imagen|image-gen")),
+    (N_("audio"), re.compile(r"whisper|(?:^|[/_-])(?:tts|asr|stt)(?:[_-]|$)|parakeet|canary|audio")),
+    (N_("puntuación (reward)"), re.compile(r"reward")),
 )
 
 

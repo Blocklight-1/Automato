@@ -17,7 +17,8 @@ import hashlib
 import json
 import re
 
-from core import paths, permissions
+from core import i18n, paths, permissions
+from core.i18n import N_, t
 from core import validation as v
 from core.audit_log import AuditLog
 
@@ -25,19 +26,19 @@ DEFAULT_DELIVERY = "gmail_web"
 # "gmail_draft" (Fase 4): por la API de Gmail; solo tiene sentido con la cuenta
 # conectada. La interfaz lo deshabilita si no lo está (paso 4c).
 PROFILE_ERRORS = {
-    "bad_length": "Cada dato debe tener entre 1 y 80 caracteres.",
-    "newline_not_allowed": "Escribe cada dato en una sola línea.",
-    "forbidden_char": "El dato contiene caracteres no permitidos.",
-    "link_scheme_not_allowed": "Los datos no pueden llevar enlaces.",
-    "brackets_not_allowed": "Los datos no pueden llevar corchetes [ ].",
-    "invisible_char": "El dato contiene caracteres invisibles.",
-    "link_not_allowed": "Los datos no pueden llevar enlaces.",
+    "bad_length": N_("Cada dato debe tener entre 1 y 80 caracteres."),
+    "newline_not_allowed": N_("Escribe cada dato en una sola línea."),
+    "forbidden_char": N_("El dato contiene caracteres no permitidos."),
+    "link_scheme_not_allowed": N_("Los datos no pueden llevar enlaces."),
+    "brackets_not_allowed": N_("Los datos no pueden llevar corchetes [ ]."),
+    "invisible_char": N_("El dato contiene caracteres invisibles."),
+    "link_not_allowed": N_("Los datos no pueden llevar enlaces."),
 }
 
 DELIVERIES = ("gmail_web", "outlook_web", "mailto", "gmail_draft")
 DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}")
 DEFAULTS = {"delivery": DEFAULT_DELIVERY, "show_advanced": False, "terms_version": "",
-            "lssi_notice_seen": False}
+            "lssi_notice_seen": False, "language": "auto"}
 
 
 class SettingsError(Exception):
@@ -67,6 +68,8 @@ class Settings:
                 out["show_advanced"] = raw["show_advanced"]
             if isinstance(raw.get("lssi_notice_seen"), bool):
                 out["lssi_notice_seen"] = raw["lssi_notice_seen"]
+            if raw.get("language") in i18n.CHOICES:
+                out["language"] = raw["language"]
             tv = raw.get("terms_version")
             if isinstance(tv, str) and len(tv) <= 32:
                 out["terms_version"] = tv
@@ -76,15 +79,17 @@ class Settings:
         cur = self.ui()
         for k, val in changes.items():
             if k == "delivery" and val not in DELIVERIES:
-                raise SettingsError("Opción no válida.")
+                raise SettingsError(t("Opción no válida."))
             if k == "show_advanced" and not isinstance(val, bool):
-                raise SettingsError("Opción no válida.")
+                raise SettingsError(t("Opción no válida."))
             if k == "lssi_notice_seen" and not isinstance(val, bool):
-                raise SettingsError("Opción no válida.")
+                raise SettingsError(t("Opción no válida."))
+            if k == "language" and val not in i18n.CHOICES:
+                raise SettingsError(t("Opción no válida."))
             if k == "terms_version" and not (isinstance(val, str) and len(val) <= 32):
-                raise SettingsError("Opción no válida.")
+                raise SettingsError(t("Opción no válida."))
             if k not in DEFAULTS:
-                raise SettingsError("Ajuste desconocido.")
+                raise SettingsError(t("Ajuste desconocido."))
             cur[k] = val
         self.data.config_dir.mkdir(parents=True, exist_ok=True)
         tmp = self._ui_file.with_suffix(".tmp")
@@ -107,18 +112,18 @@ class Settings:
         items = [d.strip().lower().rstrip(".") for d in re.split(r"[,\s;]+", text) if d.strip()]
         bad = [d for d in items if not DOMAIN.fullmatch(d)]
         if bad:
-            raise SettingsError("Estos dominios no son válidos: " + ", ".join(bad[:5]) +
-                                ". Escribe solo el dominio, como miempresa.es.")
+            raise SettingsError(t("Estos dominios no son válidos: {lista}. Escribe solo el "
+                                  "dominio, como miempresa.es.", lista=", ".join(bad[:5])))
         if len(items) > 200:
-            raise SettingsError("Como máximo 200 dominios.")
+            raise SettingsError(t("Como máximo 200 dominios."))
         return sorted(set(items))
 
     def set_links(self, *, allow_user_links: bool, allow_ai_links: bool,
                   allowed_domains: list[str]) -> bool:
         """Guarda en la política. Devuelve True si cambió algo."""
         if allow_ai_links and not allowed_domains:
-            raise SettingsError("Para permitir enlaces en los correos de la IA, añade al "
-                                "menos un dominio a la lista.")
+            raise SettingsError(t("Para permitir enlaces en los correos de la IA, añade al "
+                                  "menos un dominio a la lista."))
         policy_file = self.data.policy_file
         if not policy_file.exists():
             permissions.write_default_policy(policy_file)
@@ -160,7 +165,7 @@ class Settings:
         try:
             before, after = permissions.set_sending(self._policy_file(), **changes)
         except v.ValidationError as e:
-            raise SettingsError(f"Valor no válido ({e.code}).") from None
+            raise SettingsError(t("Valor no válido ({code}).", code=e.code)) from None
         if before == after:
             return False
         self._audit().write("policy_sending_changed", before=before, after=after)
@@ -179,7 +184,7 @@ class Settings:
         try:
             before, after = permissions.set_batches(self._policy_file(), **changes)
         except v.ValidationError as e:
-            raise SettingsError(f"Valor no válido ({e.code}).") from None
+            raise SettingsError(t("Valor no válido ({code}).", code=e.code)) from None
         if before == after:
             return False
         if before["resume_without_approval"] and not after["resume_without_approval"]:
@@ -199,7 +204,7 @@ class Settings:
         try:
             before, after = permissions.set_attachments(self._policy_file(), **changes)
         except v.ValidationError as e:
-            raise SettingsError(f"Valor no válido ({e.code}).") from None
+            raise SettingsError(t("Valor no válido ({code}).", code=e.code)) from None
         changed = {k: {"before": before[k], "after": after[k]}
                    for k in after if after[k] != before.get(k)}
         if not changed:
@@ -217,8 +222,9 @@ class Settings:
         try:
             before, after = permissions.set_profile(self._policy_file(), **changes)
         except v.ValidationError as e:
-            raise SettingsError(PROFILE_ERRORS.get(e.code, f"Dato no válido ({e.code}).")) \
-                from None
+            raise SettingsError(
+                t(PROFILE_ERRORS[e.code]) if e.code in PROFILE_ERRORS
+                else t("Dato no válido ({code}).", code=e.code)) from None
         changed = {k: {"chars": len(after[k]) if isinstance(after[k], str) else None,
                        "sha256": hashlib.sha256(str(after[k]).encode()).hexdigest()}
                    for k in after if after[k] != before[k]}

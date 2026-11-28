@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 from core import paths
+from core.i18n import t
 
 
 class QtUnavailable(RuntimeError):
@@ -59,16 +60,17 @@ def check_install(folder: Path = paths.GUI_LIBS_DIR) -> dict:
     manifest = folder / "automato_manifest.json"
     if not manifest.is_file():
         raise QtUnavailable(
-            f"No está instalada la interfaz gráfica (falta {manifest}). "
-            "Instálela con: python -I tools\\setup_gui.py")
+            t("No está instalada la interfaz gráfica (falta {manifest}). "
+              "Instálela con: python -I tools\\setup_gui.py", manifest=manifest))
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise QtUnavailable(f"Manifiesto de la interfaz ilegible: {exc}") from exc
+        raise QtUnavailable(t("Manifiesto de la interfaz ilegible: {exc}", exc=exc)) from exc
     if data.get("pyside6_version") != paths.PYSIDE6_VERSION:
         raise QtUnavailable(
-            f"Versión de PySide6 instalada ({data.get('pyside6_version')}) distinta de la "
-            f"esperada ({paths.PYSIDE6_VERSION}). Reinstálela con tools\\setup_gui.py")
+            t("Versión de PySide6 instalada ({instalada}) distinta de la esperada "
+              "({esperada}). Reinstálela con tools\\setup_gui.py",
+              instalada=data.get("pyside6_version"), esperada=paths.PYSIDE6_VERSION))
     return data
 
 
@@ -78,9 +80,10 @@ def _expected_code(folder: Path, records: dict[str, str]) -> dict[str, tuple[str
         try:
             raw = (folder / rel).read_bytes()
         except OSError:
-            raise QtUnavailable(f"Falta {rel} en la interfaz instalada") from None
+            raise QtUnavailable(t("Falta {rel} en la interfaz instalada", rel=rel)) from None
         if hashlib.sha256(raw).hexdigest() != pinned:
-            raise QtUnavailable(f"{rel} no coincide con el instalado. Reinstale la interfaz.")
+            raise QtUnavailable(t("{rel} no coincide con el instalado. Reinstale la interfaz.",
+                                  rel=rel))
         for row in csv.reader(io.StringIO(raw.decode("utf-8"))):
             if len(row) != 3 or not row[1]:
                 continue   # la línea del propio RECORD no lleva hash
@@ -89,7 +92,7 @@ def _expected_code(folder: Path, records: dict[str, str]) -> dict[str, tuple[str
                 continue
             alg, _, digest = row[1].partition("=")
             if alg != "sha256":
-                raise QtUnavailable(f"{rel}: algoritmo inesperado")
+                raise QtUnavailable(t("{rel}: algoritmo inesperado", rel=rel))
             expected[name.lower()] = (digest, int(row[2]))
     return expected
 
@@ -108,17 +111,18 @@ def verify_code(folder: Path = paths.GUI_LIBS_DIR, records: dict[str, str] = REC
         rel = p.relative_to(folder).as_posix()
         want = expected.get(rel.lower())
         if want is None:
-            raise QtUnavailable(f"Archivo de código no esperado en la interfaz: {rel}")
+            raise QtUnavailable(t("Archivo de código no esperado en la interfaz: {rel}", rel=rel))
         digest, size = want
         if p.stat().st_size != size:
-            raise QtUnavailable(f"Archivo de la interfaz modificado: {rel}")
+            raise QtUnavailable(t("Archivo de la interfaz modificado: {rel}", rel=rel))
         with open(p, "rb") as fh:
             got = hashlib.file_digest(fh, "sha256").digest()
         if base64.urlsafe_b64encode(got).rstrip(b"=").decode("ascii") != digest:
-            raise QtUnavailable(f"Archivo de la interfaz modificado: {rel}")
+            raise QtUnavailable(t("Archivo de la interfaz modificado: {rel}", rel=rel))
         seen += 1
     if seen != len(expected):
-        raise QtUnavailable("Faltan archivos de la interfaz. Reinstálela con tools\\setup_gui.py")
+        raise QtUnavailable(t("Faltan archivos de la interfaz. Reinstálela con "
+                              "tools\\setup_gui.py"))
     return seen
 
 
@@ -131,7 +135,7 @@ def load(folder: Path = paths.GUI_LIBS_DIR):
     root = folder.resolve()
     preloaded = sys.modules.get("PySide6")
     if preloaded is not None and not Path(preloaded.__file__).resolve().is_relative_to(root):
-        raise QtUnavailable("PySide6 ya estaba cargado desde otra carpeta")
+        raise QtUnavailable(t("PySide6 ya estaba cargado desde otra carpeta"))
     scrub_qt_env()
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
@@ -139,7 +143,8 @@ def load(folder: Path = paths.GUI_LIBS_DIR):
     from PySide6 import QtCore, QtGui, QtWidgets  # noqa: F401
     for mod in (PySide6, QtCore, QtGui, QtWidgets):
         if not Path(mod.__file__).resolve().is_relative_to(root):
-            raise QtUnavailable(f"{mod.__name__} se cargó desde fuera de {root}")
+            raise QtUnavailable(t("{modulo} se cargó desde fuera de {root}",
+                                  modulo=mod.__name__, root=root))
     lock_plugin_paths(root)
     return QtWidgets
 

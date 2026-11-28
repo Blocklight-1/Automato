@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame
                                QListWidgetItem, QMessageBox, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
+from core.i18n import N_, t, tn
+from core.i18n import t as tr
 from core.table_reader import TableReadError
 from gui.batch_compose import ComposePanel
 from gui.batch_tracking import TrackingPanel
@@ -30,18 +32,18 @@ from gui.settings_page import _Scroll
 from gui.widgets import label
 
 PREVIEW_ROWS = 6
-NONE = "— ninguna —"
-ROLE_LABELS = (("email", "Correo (obligatoria)"), ("name", "Nombre"),
-               ("send_at", "Fecha y hora de envío"), ("request", "Petición para la IA"))
+NONE = N_("— ninguna —")
+ROLE_LABELS = (("email", N_("Correo (obligatoria)")), ("name", N_("Nombre")),
+               ("send_at", N_("Fecha y hora de envío")), ("request", N_("Petición para la IA")))
 
-LEAD = ("Sube una tabla con tus destinatarios para enviarles un correo a cada uno. "
-        "Las tablas se guardan cifradas en este equipo y puedes borrarlas cuando quieras.")
-EMPTY = "Aún no tienes tablas. Importa un Excel o un CSV para empezar."
-READING = "Leyendo el archivo en un proceso aislado…"
-TEMPLATES_TEXT = ("Descarga una plantilla, rellénala en Excel y súbela aquí. Así las columnas "
+LEAD = N_("Sube una tabla con tus destinatarios para enviarles un correo a cada uno. "
+          "Las tablas se guardan cifradas en este equipo y puedes borrarlas cuando quieras.")
+EMPTY = N_("Aún no tienes tablas. Importa un Excel o un CSV para empezar.")
+READING = N_("Leyendo el archivo en un proceso aislado…")
+TEMPLATES_TEXT = N_("Descarga una plantilla, rellénala en Excel y súbela aquí. Así las columnas "
                   "y las fechas tienen el formato correcto desde el principio.")
-DATES_HINT = "Fechas y horas: dd/mm/aaaa hh:mm, por ejemplo 05/12/2026 10:00."
-DELETE_ASK = ("¿Borrar la tabla «{name}»?\n\nSe borra de verdad: no se puede recuperar.")
+DATES_HINT = N_("Fechas y horas: dd/mm/aaaa hh:mm, por ejemplo 05/12/2026 10:00.")
+DELETE_ASK = N_("¿Borrar la tabla «{name}»?\n\nSe borra de verdad: no se puede recuperar.")
 
 BATCH_QSS = """
 QFrame#importsheet {{ background: {surface}; border: 1px solid {line};
@@ -59,16 +61,17 @@ QLabel[role="count"] {{ font-family: "{display}"; font-size: 13pt; font-weight: 
 """.replace("{display}", theme.DISPLAY_FONT)
 
 
-def _plural(n: int, one: str, many: str) -> str:
-    return f"{n} {one if n == 1 else many}"
+def _rows_cols(rows: int, cols: int) -> tuple[str, str]:
+    return tn("1 fila", "{n} filas", rows), tn("1 columna", "{n} columnas", cols)
 
 
 def describe(meta: dict) -> str:
     if meta["damaged"]:
-        return "Tabla dañada: no se puede abrir. Puedes borrarla."
+        return t("Tabla dañada: no se puede abrir. Puedes borrarla.")
     when = datetime.fromtimestamp(meta["created"]).strftime("%d/%m/%Y")
-    return (f"{meta['name']}\n{_plural(meta['rows'], 'fila', 'filas')}, "
-            f"{_plural(meta['cols'], 'columna', 'columnas')}, guardada el {when}")
+    rows, cols = _rows_cols(meta["rows"], meta["cols"])
+    return t("{name}\n{rows}, {cols}, guardada el {when}", name=meta["name"], rows=rows,
+             cols=cols, when=when)
 
 
 class _Signals(QObject):
@@ -107,8 +110,8 @@ class BatchesPage(QWidget):
         self.v = QVBoxLayout(body)
         self.v.setContentsMargins(44, 34, 44, 30)
         self.v.setSpacing(8)
-        self.v.addWidget(label("Envíos por lotes", "h1"))
-        self.v.addWidget(label(LEAD, "lead", wrap=True))
+        self.v.addWidget(label(t("Envíos por lotes"), "h1"))
+        self.v.addWidget(label(tr(LEAD), "lead", wrap=True))
         self.notice = label("", "info", wrap=True)
         self.notice.hide()
         self.v.addWidget(self.notice)
@@ -137,20 +140,20 @@ class BatchesPage(QWidget):
         self.v.addWidget(label(title, "h2"))
 
     def _build_tables(self) -> None:
-        self._section("Tus tablas")
-        self.empty = label(EMPTY, "muted", wrap=True)
+        self._section(t("Tus tablas"))
+        self.empty = label(tr(EMPTY), "muted", wrap=True)
         self.v.addWidget(self.empty)
         self.list = QListWidget()
-        self.list.setAccessibleName("Tablas guardadas")
+        self.list.setAccessibleName(t("Tablas guardadas"))
         self.list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.list.setMinimumHeight(150)
         self.v.addWidget(self.list)
         row = QHBoxLayout()
-        self.use_btn = QPushButton("Preparar un envío con esta tabla")
+        self.use_btn = QPushButton(t("Preparar un envío con esta tabla"))
         self.use_btn.clicked.connect(self._use)
         row.addWidget(self.use_btn)
         row.addStretch(1)
-        self.delete_btn = QPushButton("Borrar tabla")
+        self.delete_btn = QPushButton(t("Borrar tabla"))
         self.delete_btn.setProperty("variant", "danger")
         self.delete_btn.clicked.connect(self._delete)
         row.addWidget(self.delete_btn)
@@ -158,14 +161,14 @@ class BatchesPage(QWidget):
         self.list.itemSelectionChanged.connect(self._sync_buttons)
 
     def _build_import(self) -> None:
-        self._section("Importar una tabla")
-        self.v.addWidget(label("Excel (.xlsx) o CSV. La primera fila debe tener los nombres de "
-                               "las columnas.", "muted", wrap=True))
+        self._section(t("Importar una tabla"))
+        self.v.addWidget(label(t("Excel (.xlsx) o CSV. La primera fila debe tener los nombres de "
+                                 "las columnas."), "muted", wrap=True))
         row = QHBoxLayout()
-        self.pick_btn = QPushButton("Elegir archivo…")
+        self.pick_btn = QPushButton(t("Elegir archivo…"))
         self.pick_btn.clicked.connect(self._pick)
         row.addWidget(self.pick_btn)
-        self.reading = label(READING, "muted")
+        self.reading = label(tr(READING), "muted")
         self.reading.hide()
         row.addWidget(self.reading)
         row.addStretch(1)
@@ -183,15 +186,16 @@ class BatchesPage(QWidget):
         self.preview.setSelectionMode(QAbstractItemView.NoSelection)
         self.preview.verticalHeader().setVisible(False)
         self.preview.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        self.preview.setAccessibleName("Primeras filas de la tabla")
+        self.preview.setAccessibleName(t("Primeras filas de la tabla"))
         self.preview.setMaximumHeight(200)
         sv.addWidget(self.preview)
-        sv.addWidget(label("¿Qué hay en cada columna?", "h3"))
+        sv.addWidget(label(t("¿Qué hay en cada columna?"), "h3"))
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(6)
         self.combos: dict[str, QComboBox] = {}
         for i, (role, text) in enumerate(ROLE_LABELS):
+            text = tr(text)
             grid.addWidget(label(text, "key"), i, 0)
             combo = QComboBox()
             combo.setAccessibleName(text)
@@ -200,7 +204,7 @@ class BatchesPage(QWidget):
             grid.addWidget(combo, i, 1)
         grid.setColumnStretch(2, 1)
         sv.addLayout(grid)
-        sv.addWidget(label(DATES_HINT, "note", wrap=True))
+        sv.addWidget(label(tr(DATES_HINT), "note", wrap=True))
         sv.addSpacing(4)
         self.summary = label("", "count")
         sv.addWidget(self.summary)
@@ -208,19 +212,19 @@ class BatchesPage(QWidget):
         sv.addWidget(self.problems)
         sv.addSpacing(6)
         name_row = QHBoxLayout()
-        name_row.addWidget(label("Nombre de la tabla", "key"))
+        name_row.addWidget(label(t("Nombre de la tabla"), "key"))
         self.name = QLineEdit()
         self.name.setMaxLength(100)
-        self.name.setAccessibleName("Nombre de la tabla")
+        self.name.setAccessibleName(t("Nombre de la tabla"))
         self.name.textChanged.connect(self._sync_buttons)
         name_row.addWidget(self.name, 1)
         sv.addLayout(name_row)
         actions = QHBoxLayout()
         actions.addStretch(1)
-        self.discard_btn = QPushButton("Descartar")
+        self.discard_btn = QPushButton(t("Descartar"))
         self.discard_btn.setProperty("variant", "quiet")
         self.discard_btn.clicked.connect(self._discard)
-        self.save_btn = QPushButton("Guardar tabla")
+        self.save_btn = QPushButton(t("Guardar tabla"))
         self.save_btn.clicked.connect(self._save)
         actions.addWidget(self.discard_btn)
         actions.addWidget(self.save_btn)
@@ -229,13 +233,13 @@ class BatchesPage(QWidget):
         self.v.addWidget(self.sheet)
 
     def _build_templates(self) -> None:
-        self._section("Plantillas")
-        self.v.addWidget(label(TEMPLATES_TEXT, "muted", wrap=True))
+        self._section(t("Plantillas"))
+        self.v.addWidget(label(tr(TEMPLATES_TEXT), "muted", wrap=True))
         row = QHBoxLayout()
-        self.xlsx_btn = QPushButton("Descargar plantilla de Excel")
+        self.xlsx_btn = QPushButton(t("Descargar plantilla de Excel"))
         self.xlsx_btn.setProperty("variant", "quiet")
         self.xlsx_btn.clicked.connect(lambda: self._template("xlsx"))
-        self.csv_btn = QPushButton("Descargar plantilla CSV")
+        self.csv_btn = QPushButton(t("Descargar plantilla CSV"))
         self.csv_btn.setProperty("variant", "quiet")
         self.csv_btn.clicked.connect(lambda: self._template("csv"))
         row.addWidget(self.xlsx_btn)
@@ -294,7 +298,7 @@ class BatchesPage(QWidget):
             except TableReadError as e:
                 table, err = None, str(e)
             except Exception:  # noqa: BLE001 - nunca se muestra el detalle interno
-                table, err = None, "No se ha podido leer el archivo."
+                table, err = None, t("No se ha podido leer el archivo.")
             self._signals.read_done.emit(table, err)
         threading.Thread(target=work, daemon=True).start()
 
@@ -309,13 +313,13 @@ class BatchesPage(QWidget):
 
     def _fill_sheet(self, table: dict) -> None:
         headers = table["headers"]
-        self.sheet_title.setText(f"{_plural(len(table['rows']), 'fila', 'filas')} y "
-                                 f"{_plural(len(headers), 'columna', 'columnas')}")
+        rows_txt, cols_txt = _rows_cols(len(table["rows"]), len(headers))
+        self.sheet_title.setText(t("{rows} y {cols}", rows=rows_txt, cols=cols_txt))
         shown = table["rows"][:PREVIEW_ROWS]
         self.preview.clear()
         self.preview.setColumnCount(len(headers))
         self.preview.setRowCount(len(shown))
-        self.preview.setHorizontalHeaderLabels([h or f"(columna {i + 1})"
+        self.preview.setHorizontalHeaderLabels([h or t("(columna {n})", n=i + 1)
                                                 for i, h in enumerate(headers)])
         for r, row in enumerate(shown):
             for c, cell in enumerate(row):
@@ -324,9 +328,9 @@ class BatchesPage(QWidget):
         for role, combo in self.combos.items():
             combo.blockSignals(True)
             combo.clear()
-            combo.addItem(NONE, None)
+            combo.addItem(tr(NONE), None)
             for i, h in enumerate(headers):
-                combo.addItem(h or f"(columna {i + 1})", i)
+                combo.addItem(h or t("(columna {n})", n=i + 1), i)
             idx = combo.findData(suggested.get(role)) if role in suggested else 0
             combo.setCurrentIndex(max(idx, 0))
             combo.blockSignals(False)
@@ -348,25 +352,28 @@ class BatchesPage(QWidget):
         mapping = self._mapping()
         cols = list(mapping.values())
         if "email" not in mapping:
-            self.summary.setText("Elige la columna del correo")
-            self.problems.setText("Es la única obligatoria: de ahí sale cada destinatario.")
+            self.summary.setText(t("Elige la columna del correo"))
+            self.problems.setText(t("Es la única obligatoria: de ahí sale cada destinatario."))
         elif len(set(cols)) != len(cols):
-            self.summary.setText("Hay una columna elegida dos veces")
-            self.problems.setText("Cada columna solo puede tener un papel.")
+            self.summary.setText(t("Hay una columna elegida dos veces"))
+            self.problems.setText(t("Cada columna solo puede tener un papel."))
             mapping = {}
         else:
             res = self.service.check(self._table, mapping)
-            self.summary.setText(f"{_plural(res['ok'], 'fila lista', 'filas listas')}"
-                                 + (f", {res['bad']} con errores" if res["bad"] else ""))
-            lines = [f"Fila {n}: {msg}" for n, msg in res["errors"]]
-            if res["more"]:
-                lines.append(f"… y {res['more']} más.")
-            if res["duplicates"]:
-                lines.append(f"{_plural(res['duplicates'], 'fila repite', 'filas repiten')} "
-                             "un correo de otra fila (se puede enviar igualmente).")
+            summary = tn("1 fila lista", "{n} filas listas", res["ok"])
             if res["bad"]:
-                lines.append("Las filas con errores no se enviarán. Puedes corregirlas en el "
-                             "archivo y volver a importarlo.")
+                summary = t("{ready}, {bad} con errores", ready=summary, bad=res["bad"])
+            self.summary.setText(summary)
+            lines = [t("Fila {n}: {msg}", n=n, msg=msg) for n, msg in res["errors"]]
+            if res["more"]:
+                lines.append(t("… y {n} más.", n=res["more"]))
+            if res["duplicates"]:
+                lines.append(tn("1 fila repite un correo de otra fila (se puede enviar igualmente).",
+                                "{n} filas repiten un correo de otra fila (se puede enviar "
+                                "igualmente).", res["duplicates"]))
+            if res["bad"]:
+                lines.append(t("Las filas con errores no se enviarán. Puedes corregirlas en el "
+                               "archivo y volver a importarlo."))
             self.problems.setText("\n".join(lines))
         self._sync_buttons()
 
@@ -380,7 +387,7 @@ class BatchesPage(QWidget):
         name = " ".join(self.name.text().split())
         self._discard()
         self.refresh()
-        self._show(text=f"Tabla «{name}» guardada.")
+        self._show(text=t("Tabla «{name}» guardada.", name=name))
 
     def _discard(self) -> None:
         self._table = None
@@ -400,8 +407,8 @@ class BatchesPage(QWidget):
             self._show(error=str(e))
             return
         if "email" not in saved["mapping"]:
-            self._show(error="Esta tabla no tiene asignada la columna del correo. Vuelve a "
-                             "importarla.")
+            self._show(error=t("Esta tabla no tiene asignada la columna del correo. Vuelve a "
+                               "importarla."))
             return
         self._show()
         self.compose.start(meta, saved["table"], saved["mapping"])
@@ -426,8 +433,8 @@ class BatchesPage(QWidget):
     def on_approved(self, batch_id: str) -> None:
         self.compose.on_approved(batch_id)
         self.tracking.refresh()
-        self._show(text="Lote aprobado. Sigue su avance en \"Envíos en curso\": puedes "
-                        "pausarlo o cancelarlo mientras tanto.")
+        self._show(text=t("Lote aprobado. Sigue su avance en \"Envíos en curso\": puedes "
+                          "pausarlo o cancelarlo mientras tanto."))
 
     @property
     def edit_row(self):
@@ -443,8 +450,8 @@ class BatchesPage(QWidget):
         if not items:
             return
         meta = items[0].data(Qt.UserRole)
-        name = meta["name"] or "dañada"
-        if not self._ask(DELETE_ASK.format(name=name)):
+        name = meta["name"] or t("dañada")
+        if not self._ask(tr(DELETE_ASK, name=name)):
             return
         try:
             self.service.delete(meta["id"])
@@ -452,7 +459,7 @@ class BatchesPage(QWidget):
             self._show(error=str(e))
             return
         self.refresh()
-        self._show(text=f"Tabla «{name}» borrada.")
+        self._show(text=t("Tabla «{name}» borrada.", name=name))
 
     def _template(self, kind: str) -> None:
         path = self._ask_save(self.service.template_name(kind), kind)
@@ -461,28 +468,28 @@ class BatchesPage(QWidget):
         try:
             self.service.write_template(kind, Path(path))
         except OSError:
-            self._show(error="No se ha podido guardar la plantilla en esa carpeta.")
+            self._show(error=t("No se ha podido guardar la plantilla en esa carpeta."))
             return
-        self._show(text=f"Plantilla guardada en {path}")
+        self._show(text=t("Plantilla guardada en {path}", path=path))
 
     # ------------------------------------------------------------ diálogos
     def _ask_dialog(self, text: str) -> bool:
         box = QMessageBox(self)
         box.setWindowTitle("Automato")
         box.setText(text)
-        yes = box.addButton("Borrar", QMessageBox.DestructiveRole)
-        no = box.addButton("Cancelar", QMessageBox.RejectRole)
+        yes = box.addButton(t("Borrar"), QMessageBox.DestructiveRole)
+        no = box.addButton(t("Cancelar"), QMessageBox.RejectRole)
         box.setDefaultButton(no)
         box.exec()
         return box.clickedButton() is yes
 
     def _open_dialog(self) -> str:
-        path, _ = QFileDialog.getOpenFileName(self, "Elegir una tabla", str(Path.home()),
-                                              "Tablas (*.xlsx *.csv)")
+        path, _ = QFileDialog.getOpenFileName(self, t("Elegir una tabla"), str(Path.home()),
+                                              t("Tablas (*.xlsx *.csv)"))
         return path
 
     def _save_dialog(self, name: str, kind: str) -> str:
-        filt = "Excel (*.xlsx)" if kind == "xlsx" else "CSV (*.csv)"
-        path, _ = QFileDialog.getSaveFileName(self, "Guardar la plantilla",
+        filt = t("Excel (*.xlsx)") if kind == "xlsx" else t("CSV (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, t("Guardar la plantilla"),
                                               str(Path.home() / "Documents" / name), filt)
         return path

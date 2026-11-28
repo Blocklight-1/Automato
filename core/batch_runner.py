@@ -17,6 +17,8 @@ from __future__ import annotations
 import threading
 import time
 
+from core.i18n import N_, t
+
 LIMIT_CODES = {"hourly_send_limit", "daily_send_limit"}
 GOOGLE_LIMIT_CODES = {"gmail_rate_limited"}
 # Errores que pausan el lote: lo que falla no es la fila, sino el envío en sí.
@@ -27,17 +29,17 @@ RESULT_TIMEOUT = 180.0
 TERMINAL = {"sent", "failed", "skipped", "cancelled", "uncertain"}
 
 PAUSE_REASONS = {
-    "user": "Pausado por ti.",
-    "google_limit": "Google ha avisado de que se ha alcanzado un límite de envío.",
-    "too_many_failures": "Han fallado varios envíos seguidos.",
-    "send_disabled": "El envío está desactivado en Ajustes.",
-    "sending_paused": "Los envíos automáticos están en pausa en Ajustes.",
-    "gmail_not_connected": "La cuenta de Gmail no está conectada.",
-    "gmail_auth_failed": "Google ha rechazado el acceso a la cuenta. Vuelve a conectarla.",
-    "unknown_batch": "El conector ya no tiene este lote. Vuelve a aprobarlo.",
-    "approval_expired": "La aprobación del lote ha caducado. Vuelve a aprobarlo.",
-    "send_log_corrupt": "El registro de envíos está dañado.",
-    "closing": "Automato se ha cerrado con el lote a medias.",
+    "user": N_("Pausado por ti."),
+    "google_limit": N_("Google ha avisado de que se ha alcanzado un límite de envío."),
+    "too_many_failures": N_("Han fallado varios envíos seguidos."),
+    "send_disabled": N_("El envío está desactivado en Ajustes."),
+    "sending_paused": N_("Los envíos automáticos están en pausa en Ajustes."),
+    "gmail_not_connected": N_("La cuenta de Gmail no está conectada."),
+    "gmail_auth_failed": N_("Google ha rechazado el acceso a la cuenta. Vuelve a conectarla."),
+    "unknown_batch": N_("El conector ya no tiene este lote. Vuelve a aprobarlo."),
+    "approval_expired": N_("La aprobación del lote ha caducado. Vuelve a aprobarlo."),
+    "send_log_corrupt": N_("El registro de envíos está dañado."),
+    "closing": N_("Automato se ha cerrado con el lote a medias."),
 }
 
 
@@ -46,7 +48,7 @@ class BatchRunner:
                  clock=time.time, on_change=None, saved: dict | None = None):
         self.batch_id = batch["batch_id"]
         self.operation = batch["operation"]
-        self.name = str(batch.get("name") or "Lote")[:100]
+        self.name = str(batch.get("name") or t("Lote"))[:100]
         self._args = {r["row"]: r["args"] for r in batch["rows"]}
         self.manifest = manifest
         self.rows = {m["row"]: {"status": "queued", "code": "", "not_before": m["not_before"],

@@ -16,6 +16,8 @@ from pathlib import Path
 
 from common.ipc import Channel, ChannelClosed, ProtocolError
 from core import paths, winsec
+from core.i18n import N_
+from core.i18n import t as tr
 from tables.readers import (MAX_CELL_CHARS, MAX_COLS, MAX_FILE_BYTES, MAX_ROWS,
                             MAX_TOTAL_CHARS)
 
@@ -30,36 +32,37 @@ READER_IN = frozenset({"table", "error"})
 # Códigos que el lector puede devolver, con el texto para el usuario. Un código
 # desconocido se trata como "unreadable" (no se muestra nada que venga de fuera).
 MESSAGES = {
-    "file_too_big": f"El archivo ocupa más de {MAX_FILE_BYTES // (1024 * 1024)} MB.",
-    "empty": "El archivo está vacío.",
-    "xls_or_encrypted": "Este archivo es un Excel antiguo (.xls) o está protegido con "
-                        "contraseña. Ábrelo en Excel y guárdalo como .xlsx sin contraseña.",
-    "unsupported_type": "Solo se admiten archivos .csv y .xlsx.",
-    "bad_encoding": "No se reconoce la codificación del CSV. Guárdalo como "
-                    "\"CSV UTF-8\" desde Excel.",
-    "binary_content": "El archivo no es un CSV de texto.",
-    "bad_csv": "El CSV está mal formado (revisa las comillas).",
-    "bad_zip": "El archivo .xlsx está dañado.",
-    "bad_xml": "El archivo .xlsx está dañado.",
-    "xml_dtd": "El archivo .xlsx tiene contenido no permitido.",
-    "not_a_spreadsheet": "El archivo .xlsx no contiene ninguna hoja.",
-    "no_headers": "La primera fila debe tener los nombres de las columnas.",
-    "too_many_rows": f"La tabla tiene más de {MAX_ROWS} filas.",
-    "too_many_columns": f"La tabla tiene más de {MAX_COLS} columnas.",
-    "cell_too_long": f"Alguna celda tiene más de {MAX_CELL_CHARS} caracteres.",
-    "too_big": "La tabla es demasiado grande.",
-    "bad_request": "No se ha podido leer el archivo.",
-    "unreadable": "No se ha podido leer el archivo.",
-    "timeout": "El archivo ha tardado demasiado en leerse.",
-    "reader_failed": "No se ha podido leer el archivo.",
-    "not_a_file": "No se encuentra el archivo.",
+    "file_too_big": N_("El archivo ocupa más de {mb} MB."),
+    "empty": N_("El archivo está vacío."),
+    "xls_or_encrypted": N_("Este archivo es un Excel antiguo (.xls) o está protegido con "
+                           "contraseña. Ábrelo en Excel y guárdalo como .xlsx sin contraseña."),
+    "unsupported_type": N_("Solo se admiten archivos .csv y .xlsx."),
+    "bad_encoding": N_("No se reconoce la codificación del CSV. Guárdalo como "
+                       "\"CSV UTF-8\" desde Excel."),
+    "binary_content": N_("El archivo no es un CSV de texto."),
+    "bad_csv": N_("El CSV está mal formado (revisa las comillas)."),
+    "bad_zip": N_("El archivo .xlsx está dañado."),
+    "bad_xml": N_("El archivo .xlsx está dañado."),
+    "xml_dtd": N_("El archivo .xlsx tiene contenido no permitido."),
+    "not_a_spreadsheet": N_("El archivo .xlsx no contiene ninguna hoja."),
+    "no_headers": N_("La primera fila debe tener los nombres de las columnas."),
+    "too_many_rows": N_("La tabla tiene más de {rows} filas."),
+    "too_many_columns": N_("La tabla tiene más de {cols} columnas."),
+    "cell_too_long": N_("Alguna celda tiene más de {chars} caracteres."),
+    "too_big": N_("La tabla es demasiado grande."),
+    "bad_request": N_("No se ha podido leer el archivo."),
+    "unreadable": N_("No se ha podido leer el archivo."),
+    "timeout": N_("El archivo ha tardado demasiado en leerse."),
+    "reader_failed": N_("No se ha podido leer el archivo."),
+    "not_a_file": N_("No se encuentra el archivo."),
 }
 
 
 class TableReadError(Exception):
     def __init__(self, code: str):
         code = code if code in MESSAGES else "unreadable"
-        super().__init__(MESSAGES[code])
+        super().__init__(tr(MESSAGES[code], mb=MAX_FILE_BYTES // (1024 * 1024), rows=MAX_ROWS,
+                            cols=MAX_COLS, chars=MAX_CELL_CHARS))
         self.code = code
 
 

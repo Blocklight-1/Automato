@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core import paths  # noqa: E402
 from core import winsec  # noqa: E402
+from core.i18n import t  # noqa: E402
 
 URL = (f"https://www.python.org/ftp/python/{paths.PYTHON_EMBED_VERSION}/"
        f"{paths.PYTHON_EMBED_NAME}.zip")
@@ -39,7 +40,7 @@ ALLOWED_SIGNERS = ("Python Software Foundation", "Microsoft Corporation")
 
 def download(url: str, dest: Path) -> str:
     if not url.startswith("https://www.python.org/"):
-        raise RuntimeError("URL de descarga no permitida")
+        raise RuntimeError(t("URL de descarga no permitida"))
     sha = hashlib.sha256()
     size = 0
     with urllib.request.urlopen(url, timeout=60) as resp, open(dest, "wb") as out:
@@ -49,7 +50,7 @@ def download(url: str, dest: Path) -> str:
                 break
             size += len(chunk)
             if size > MAX_DOWNLOAD:
-                raise RuntimeError("Descarga mayor de lo esperado; abortado")
+                raise RuntimeError(t("Descarga mayor de lo esperado; abortado"))
             sha.update(chunk)
             out.write(chunk)
     return sha.hexdigest()
@@ -71,7 +72,7 @@ def verify_signatures(folder: Path) -> list[dict]:
         capture_output=True, text=True, timeout=300,
     )
     if res.returncode != 0:
-        raise RuntimeError(f"Verificación de firmas falló: {res.stderr.strip()}")
+        raise RuntimeError(t("Verificación de firmas falló: {err}", err=res.stderr.strip()))
     out = res.stdout
     data = json.loads(out)
     if isinstance(data, dict):
@@ -79,20 +80,24 @@ def verify_signatures(folder: Path) -> list[dict]:
     bad = [d for d in data if d["status"] != "Valid"
            or not any(f"O={s}" in d["signer"] or f"CN={s}" in d["signer"] for s in ALLOWED_SIGNERS)]
     if not data:
-        raise RuntimeError("No se encontraron ejecutables que verificar")
+        raise RuntimeError(t("No se encontraron ejecutables que verificar"))
     if bad:
-        raise RuntimeError(f"Firmas no válidas: {[d['file'] for d in bad]}")
+        raise RuntimeError(t("Firmas no válidas: {files}", files=[d["file"] for d in bad]))
     return data
 
 
 def main() -> int:
+    # Esta herramienta ya importa core (solo biblioteca estándar): idioma de Ajustes.
+    from core import i18n
+    i18n.init(paths.production_data().config_dir)
     redirected = winsec.appdata_redirection(paths.APP_HOME)
     if redirected:
-        print(f"ERROR: AppData está redirigida a {redirected} (terminal de una app "
-              "empaquetada). Ejecute este script desde una terminal normal de Windows.")
+        print(t("ERROR: AppData está redirigida a {redirected} (terminal de una app "
+                "empaquetada). Ejecute este script desde una terminal normal de Windows.",
+                redirected=redirected))
         return 2
     if paths.RUNTIME_PYTHON.exists():
-        print(f"Runtime ya instalado en {paths.RUNTIME_DIR}")
+        print(t("Runtime ya instalado en {path}", path=paths.RUNTIME_DIR))
         return 0
     paths.APP_HOME.mkdir(parents=True, exist_ok=True)
     winsec.restrict_to_owner(paths.APP_HOME)
@@ -102,19 +107,19 @@ def main() -> int:
     with tempfile.TemporaryDirectory(dir=paths.APP_HOME, prefix="dl-") as tmp:
         tmp_path = Path(tmp)
         zip_path = tmp_path / f"{paths.PYTHON_EMBED_NAME}.zip"
-        print(f"Descargando {URL}")
+        print(t("Descargando {url}", url=URL))
         digest = download(URL, zip_path)
-        print(f"SHA-256: {digest} ({zip_path.stat().st_size} bytes)")
+        print(t("SHA-256: {digest} ({size} bytes)", digest=digest, size=zip_path.stat().st_size))
         staging = tmp_path / "staging"
         staging.mkdir()
         with zipfile.ZipFile(zip_path) as zf:
             for member in zf.namelist():
                 target = (staging / member).resolve()
                 if not str(target).startswith(str(staging.resolve())):
-                    raise RuntimeError("Ruta sospechosa dentro del zip")
+                    raise RuntimeError(t("Ruta sospechosa dentro del zip"))
             zf.extractall(staging)
         results = verify_signatures(staging)
-        print(f"Firmas verificadas: {len(results)} ejecutables válidos")
+        print(t("Firmas verificadas: {n} ejecutables válidos", n=len(results)))
         (staging / "automato_manifest.json").write_text(json.dumps({
             "source": URL, "sha256": digest,
             "signatures": results,
@@ -125,7 +130,7 @@ def main() -> int:
     # restablece para que todo herede la ACL restrictiva de %LOCALAPPDATA%\Automato.
     # Los permisos de lectura del AppContainer los vuelve a conceder el Supervisor.
     winsec.reset_acl_tree(paths.RUNTIME_DIR)
-    print(f"Runtime instalado en {paths.RUNTIME_DIR}")
+    print(t("Runtime instalado en {path}", path=paths.RUNTIME_DIR))
     return 0
 
 

@@ -9,84 +9,90 @@ from PySide6.QtWidgets import (QFormLayout, QHBoxLayout, QLabel, QListWidget, QL
                                QMainWindow, QPushButton, QStackedWidget, QVBoxLayout,
                                QWidget)
 
+from core.i18n import N_, t
 from gui import theme
 from gui.widgets import CustodyChain, SendingLine, Station, label
 
 GATEWAY_TEXT = {
-    "ready": ("ok", "Conectada a {provider}"),
-    "no_provider_configured": ("warn", "Sin proveedor de IA. Añádelo en Proveedores de IA."),
-    "api_key_missing": ("warn", "Falta la clave de {provider}. Guárdala en Proveedores de IA."),
+    "ready": ("ok", N_("Conectada a {provider}")),
+    "no_provider_configured": ("warn", N_("Sin proveedor de IA. Añádelo en Proveedores de IA.")),
+    "api_key_missing": ("warn",
+                        N_("Falta la clave de {provider}. Guárdala en Proveedores de IA.")),
 }
 
 
 def stations_from_status(st: dict | None, error: str | None = None
                          ) -> tuple[list[Station], Station]:
     """Traduce el estado del Supervisor a los eslabones de la cadena."""
-    ai = Station("IA", "Redacta sin red, sin archivos y sin tus claves", "idle", "Arrancando…")
-    bridge = Station("Revisión", "Comprueba cada propuesta antes de enseñártela",
-                     "idle", "Arrancando…")
-    you = Station("Tú", "Lees el correo y decides si se aprueba", "idle", "Arrancando…")
-    out = Station("Tu correo", "Solo abre los correos que has aprobado", "idle", "Arrancando…")
-    net = Station("Salida a internet", "La única pieza con red: habla con tu proveedor de IA",
-                  "idle", "Arrancando…")
+    starting = t("Arrancando…")
+    ai = Station(t("IA"), t("Redacta sin red, sin archivos y sin tus claves"), "idle", starting)
+    bridge = Station(t("Revisión"), t("Comprueba cada propuesta antes de enseñártela"),
+                     "idle", starting)
+    you = Station(t("Tú"), t("Lees el correo y decides si se aprueba"), "idle", starting)
+    out = Station(t("Tu correo"), t("Solo abre los correos que has aprobado"), "idle", starting)
+    net = Station(t("Salida a internet"),
+                  t("La única pieza con red: habla con tu proveedor de IA"), "idle", starting)
     chain = [ai, bridge, you, out]
     if error is not None:
         for s in (*chain, net):
-            s.state, s.detail = "fail", "Detenido"
+            s.state, s.detail = "fail", t("Detenido")
         return chain, net
     if st is None:
         return chain, net
-    bridge.state, bridge.detail = "ok", "En marcha"
+    bridge.state, bridge.detail = "ok", t("En marcha")
     w = st.get("worker", {})
     if w.get("state") == "running":
-        ai.state, ai.detail = "ok", "Aislada y en espera"
+        ai.state, ai.detail = "ok", t("Aislada y en espera")
     else:
-        ai.state, ai.detail = "fail", f"No disponible ({w.get('state', 'desconocido')})"
+        ai.state = "fail"
+        ai.detail = t("No disponible ({estado})", estado=w.get("state", t("desconocido")))
     pending = st.get("pending")
     you.state = "ok"
-    you.detail = (f"{pending} propuesta(s) esperan tu decisión" if pending
-                  else "Nada pendiente de aprobar")
+    you.detail = (t("{n} propuesta(s) esperan tu decisión", n=pending) if pending
+                  else t("Nada pendiente de aprobar"))
     c = st.get("connector", {})
     if c.get("up"):
-        out.state, out.detail = "ok", "En marcha"
+        out.state, out.detail = "ok", t("En marcha")
     else:
-        out.state, out.detail = "fail", "Detenido"
+        out.state, out.detail = "fail", t("Detenido")
     gw = st.get("gateway", {})
     if not gw.get("up"):
-        net.state, net.detail = "fail", "Detenida"
+        net.state, net.detail = "fail", t("Detenida")
     else:
-        state, text = GATEWAY_TEXT.get(gw.get("status"),
-                                       ("warn", f"Estado: {gw.get('status')}"))
-        net.state = state
-        net.detail = text.format(provider=gw.get("provider") or "el proveedor")
+        known = GATEWAY_TEXT.get(gw.get("status"))
+        if known is None:
+            net.state, net.detail = "warn", t("Estado: {estado}", estado=gw.get("status"))
+        else:
+            net.state = known[0]
+            net.detail = t(known[1], provider=gw.get("provider") or t("el proveedor"))
     return chain, net
 
 
 # (clave, texto del menú, título, frase de la página vacía, activo)
 PAGES = (
-    ("home", "Inicio", "Estado de Automato", None, True),
-    ("task", "Pedir a la IA", "Pedir un correo a la IA",
-     "Describe el correo que necesitas y para quién. La IA lo redacta, Automato lo "
-     "revisa y tú decides si se aprueba. Esta pantalla llega en el siguiente paso.", True),
-    ("manual", "Escribir correo", "Escribir un correo",
-     "Escribe tú el correo, sin IA. Pasará por las mismas comprobaciones y la misma "
-     "aprobación. Esta pantalla llega pronto.", True),
-    ("providers", "Proveedores de IA", "Proveedores de IA",
-     "Elige la compañía de IA, el modelo y los límites, y guarda tu clave. Mientras "
-     "tanto, puedes usar los comandos provider en la terminal.", True),
-    ("batches", "Envíos por lotes", "Envíos por lotes", None, True),
-    ("settings", "Ajustes", "Ajustes",
-     "Enlaces, adjuntos, dónde se abre el correo y opciones avanzadas. "
-     "Esta pantalla llega pronto.", True),
+    ("home", N_("Inicio"), N_("Estado de Automato"), None, True),
+    ("task", N_("Pedir a la IA"), N_("Pedir un correo a la IA"),
+     N_("Describe el correo que necesitas y para quién. La IA lo redacta, Automato lo "
+        "revisa y tú decides si se aprueba. Esta pantalla llega en el siguiente paso."), True),
+    ("manual", N_("Escribir correo"), N_("Escribir un correo"),
+     N_("Escribe tú el correo, sin IA. Pasará por las mismas comprobaciones y la misma "
+        "aprobación. Esta pantalla llega pronto."), True),
+    ("providers", N_("Proveedores de IA"), N_("Proveedores de IA"),
+     N_("Elige la compañía de IA, el modelo y los límites, y guarda tu clave. Mientras "
+        "tanto, puedes usar los comandos provider en la terminal."), True),
+    ("batches", N_("Envíos por lotes"), N_("Envíos por lotes"), None, True),
+    ("settings", N_("Ajustes"), N_("Ajustes"),
+     N_("Enlaces, adjuntos, dónde se abre el correo y opciones avanzadas. "
+        "Esta pantalla llega pronto."), True),
 )
 
 
 CLOSE_WAIT_SECONDS = 15.0     # cuánto se espera a un envío en vuelo al cerrar
 
-SCHEDULED_ASK = "Hay un envío programado. Si cierras, se cancela y no se envía."
-FINISHING_TEXT = "Terminando el envío…"
-UNCERTAIN_CLOSE = ("El envío no terminó a tiempo y su resultado es incierto. Revisa Enviados y "
-                   "Borradores en Gmail antes de repetirlo.")
+SCHEDULED_ASK = N_("Hay un envío programado. Si cierras, se cancela y no se envía.")
+FINISHING_TEXT = N_("Terminando el envío…")
+UNCERTAIN_CLOSE = N_("El envío no terminó a tiempo y su resultado es incierto. Revisa "
+                     "Enviados y Borradores en Gmail antes de repetirlo.")
 
 
 class MainWindow(QMainWindow):
@@ -124,6 +130,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         self.pages: dict[str, QWidget] = {}
         for key, _menu, title, empty, _on in PAGES:
+            title = t(title)
+            empty = t(empty) if empty else empty
             if key == "home":
                 page = self._build_home(title)
             elif key == "task" and task_info is not None:
@@ -174,7 +182,7 @@ class MainWindow(QMainWindow):
         if theme.LOGO.is_file():
             mark = QLabel()
             mark.setTextFormat(Qt.PlainText)
-            mark.setAccessibleName("Logotipo de Automato")
+            mark.setAccessibleName(t("Logotipo de Automato"))
             ratio = self.devicePixelRatioF() or 1.0
             pm = QPixmap(str(theme.LOGO)).scaled(int(30 * ratio), int(30 * ratio),
                                                  Qt.KeepAspectRatio, Qt.SmoothTransformation)
@@ -186,16 +194,16 @@ class MainWindow(QMainWindow):
         v.addLayout(brand_row)
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
-        self.nav.setAccessibleName("Secciones")
+        self.nav.setAccessibleName(t("Secciones"))
         for key, menu, _t, _e, enabled in PAGES:
-            item = QListWidgetItem(menu)
+            item = QListWidgetItem(t(menu))
             item.setData(Qt.UserRole, key)
             if not enabled:
                 item.setFlags(item.flags() & ~Qt.ItemIsEnabled & ~Qt.ItemIsSelectable)
-                item.setToolTip("Llegará en una fase posterior.")
+                item.setToolTip(t("Llegará en una fase posterior."))
             self.nav.addItem(item)
         v.addWidget(self.nav, 1)
-        foot = label("Automato nunca envía: tú apruebas y tú pulsas Enviar.", "muted",
+        foot = label(t("Automato nunca envía: tú apruebas y tú pulsas Enviar."), "muted",
                      wrap=True)
         foot.setContentsMargins(17, 0, 14, 0)
         v.addWidget(foot)
@@ -237,9 +245,9 @@ class MainWindow(QMainWindow):
         self.f_provider = label("—")
         self.f_policy = label("—")
         self.f_checked = label("—")
-        form.addRow(label("Proveedor y modelo", "key"), self.f_provider)
-        form.addRow(label("Reglas de seguridad", "key"), self.f_policy)
-        form.addRow(label("Última comprobación", "key"), self.f_checked)
+        form.addRow(label(t("Proveedor y modelo"), "key"), self.f_provider)
+        form.addRow(label(t("Reglas de seguridad"), "key"), self.f_policy)
+        form.addRow(label(t("Última comprobación"), "key"), self.f_checked)
         v.addLayout(form)
         v.addSpacing(8)
         self.home_sending = SendingLine(self._settings)
@@ -249,7 +257,7 @@ class MainWindow(QMainWindow):
         v.addWidget(self.home_sending)
         v.addSpacing(8)
         row = QHBoxLayout()
-        self.check_btn = QPushButton("Comprobar ahora")
+        self.check_btn = QPushButton(t("Comprobar ahora"))
         self.failed = False
         self.check_btn.clicked.connect(
             lambda: (self.retry_requested if self.failed else self.refresh_requested).emit())
@@ -293,11 +301,11 @@ class MainWindow(QMainWindow):
     def _notify_uncertain(self) -> None:
         from PySide6.QtWidgets import QMessageBox
         box = QMessageBox(self)
-        box.setWindowTitle("Resultado incierto")
+        box.setWindowTitle(t("Resultado incierto"))
         box.setTextFormat(Qt.PlainText)
-        box.setText(UNCERTAIN_CLOSE)
+        box.setText(t(UNCERTAIN_CLOSE))
         box.setIcon(QMessageBox.Warning)
-        box.addButton("Entendido", QMessageBox.AcceptRole)
+        box.addButton(t("Entendido"), QMessageBox.AcceptRole)
         box.exec()
 
     def _finish_close(self) -> None:
@@ -320,8 +328,8 @@ class MainWindow(QMainWindow):
             pending = []
         if pending:
             from gui.providers_page import ask
-            if not ask(self, "Envío programado", SCHEDULED_ASK, "Cancelar envío y cerrar",
-                       danger=True, no="Seguir abierto"):
+            if not ask(self, t("Envío programado"), t(SCHEDULED_ASK),
+                       t("Cancelar envío y cerrar"), danger=True, no=t("Seguir abierto")):
                 event.ignore()
                 return
             for pid in pending:
@@ -337,7 +345,7 @@ class MainWindow(QMainWindow):
             event.accept()
             return
         event.ignore()
-        self.statusBar().showMessage(FINISHING_TEXT)
+        self.statusBar().showMessage(t(FINISHING_TEXT))
         self._close_started = self._clock()
         self._close_timer.start()
 
@@ -367,48 +375,50 @@ class MainWindow(QMainWindow):
             self.batches_page.apply_tokens(tokens)
 
     def show_starting(self) -> None:
-        self.lead.setText("Poniendo en marcha las piezas de Automato…")
+        self.lead.setText(t("Poniendo en marcha las piezas de Automato…"))
         self.banner.hide()
         self.failed = False
-        self.check_btn.setText("Comprobar ahora")
+        self.check_btn.setText(t("Comprobar ahora"))
         self.check_btn.setEnabled(False)
         self.chain.set_state(*stations_from_status(None))
 
     def show_checking(self) -> None:
         self.check_btn.setEnabled(False)
-        self.lead.setText("Comprobando cada pieza…")
+        self.lead.setText(t("Comprobando cada pieza…"))
 
     def show_status(self, st: dict) -> None:
         self.banner.hide()
         self.failed = False
-        self.check_btn.setText("Comprobar ahora")
+        self.check_btn.setText(t("Comprobar ahora"))
         self.check_btn.setEnabled(True)
         chain, net = stations_from_status(st)
         self.chain.set_state(chain, net)
         problems = [s for s in (*chain, net) if s.state == "fail"]
         self.lead.setText(
-            "Hay piezas detenidas. Cierra Automato y vuelve a abrirlo." if problems else
-            "Todo en marcha. Cada correo pasa por estos pasos, en este orden, "
-            "y nada sale sin tu aprobación.")
+            t("Hay piezas detenidas. Cierra Automato y vuelve a abrirlo.") if problems else
+            t("Todo en marcha. Cada correo pasa por estos pasos, en este orden, "
+              "y nada sale sin tu aprobación."))
         gw = st.get("gateway", {})
-        self.f_provider.setText(f"{gw['provider']}, {gw['model']}" if gw.get("provider")
-                                else "Sin configurar")
+        self.f_provider.setText(
+            t("{proveedor}, {modelo}", proveedor=gw["provider"], modelo=gw["model"])
+            if gw.get("provider") else t("Sin configurar"))
         sha = st.get("policy_sha256", "")
-        self.f_policy.setText(f"Cargadas (huella {sha[:12]})" if sha else "Sin datos")
-        self.f_checked.setText(time.strftime("Hoy a las %H:%M:%S"))
+        self.f_policy.setText(t("Cargadas (huella {huella})", huella=sha[:12]) if sha
+                              else t("Sin datos"))
+        self.f_checked.setText(t("Hoy a las {hora}", hora=time.strftime("%H:%M:%S")))
 
     def show_error(self, message: str) -> None:
         self.failed = True
-        self.check_btn.setText("Reintentar")
+        self.check_btn.setText(t("Reintentar"))
         self.check_btn.setEnabled(True)
         self.chain.set_state(*stations_from_status(None, error=message))
-        self.lead.setText("Automato no ha podido arrancar.")
+        self.lead.setText(t("Automato no ha podido arrancar."))
         for f in (self.f_provider, self.f_policy, self.f_checked):
             f.setText("—")
         self.banner.setText(message)
         self.banner.show()
 
     def show_lost(self) -> None:
-        self.show_error("Un proceso interno se ha detenido y Automato ha dejado de "
-                        "funcionar de forma segura. Pulsa Reintentar para ponerlo en marcha "
-                        "de nuevo.")
+        self.show_error(t("Un proceso interno se ha detenido y Automato ha dejado de "
+                          "funcionar de forma segura. Pulsa Reintentar para ponerlo en marcha "
+                          "de nuevo."))

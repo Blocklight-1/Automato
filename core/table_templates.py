@@ -11,15 +11,26 @@ import zipfile
 from datetime import datetime, timedelta
 from xml.sax.saxutils import escape
 
+from core.i18n import N_, t
+from core.i18n import t as tr
 from core.table_rows import EXCEL_EPOCH
 
-HEADERS = ["Correo", "Nombre", "Empresa", "Hora de envío", "Petición"]
+# Los textos están en español (clave de traducción); se traducen al generar.
+HEADERS = [N_("Correo"), N_("Nombre"), N_("Empresa"), N_("Hora de envío"), N_("Petición")]
 EXAMPLES = [
-    ("ana@example.com", "Ana", "Ejemplo S.L.",
-     "Recordarle la reunión del jueves y pedirle que confirme."),
-    ("luis@example.com", "Luis", "Ejemplo S.L.",
-     "Agradecerle el pedido y enviarle el horario de entrega."),
+    ("ana@example.com", "Ana", N_("Ejemplo S.L."),
+     N_("Recordarle la reunión del jueves y pedirle que confirme.")),
+    ("luis@example.com", "Luis", N_("Ejemplo S.L."),
+     N_("Agradecerle el pedido y enviarle el horario de entrega.")),
 ]
+
+
+def _headers() -> list[str]:
+    return [tr(h) for h in HEADERS]
+
+
+def _examples() -> list[tuple[str, str, str, str]]:
+    return [(email, name, tr(company), tr(request)) for email, name, company, request in EXAMPLES]
 
 
 def _when(now: datetime | None) -> datetime:
@@ -29,8 +40,8 @@ def _when(now: datetime | None) -> datetime:
 
 def build_csv(now: datetime | None = None) -> bytes:
     when = _when(now).strftime("%d/%m/%Y %H:%M")
-    lines = [";".join(HEADERS)]
-    for email, name, company, request in EXAMPLES:
+    lines = [";".join(_headers())]
+    for email, name, company, request in _examples():
         lines.append(";".join([email, name, company, when, f'"{request}"']))
     # UTF-8 con BOM: así Excel muestra bien las tildes al abrirlo.
     return ("﻿" + "\r\n".join(lines) + "\r\n").encode("utf-8")
@@ -48,9 +59,9 @@ def build_xlsx(now: datetime | None = None) -> bytes:
         return (f'<c r="{ref}" t="inlineStr" s="{style}"><is><t xml:space="preserve">'
                 f"{escape(value)}</t></is></c>")
 
-    rows = ['<row r="1">' + "".join(text(f"{_col(i)}1", h, 1) for i, h in enumerate(HEADERS))
+    rows = ['<row r="1">' + "".join(text(f"{_col(i)}1", h, 1) for i, h in enumerate(_headers()))
             + "</row>"]
-    for n, (email, name, company, request) in enumerate(EXAMPLES, start=2):
+    for n, (email, name, company, request) in enumerate(_examples(), start=2):
         rows.append(f'<row r="{n}">' + text(f"A{n}", email) + text(f"B{n}", name)
                     + text(f"C{n}", company) + f'<c r="D{n}" s="2"><v>{serial!r}</v></c>'
                     + text(f"E{n}", request) + "</row>")
@@ -73,7 +84,7 @@ def build_xlsx(now: datetime | None = None) -> bytes:
             'Target="xl/workbook.xml"/></Relationships>',
         "xl/workbook.xml":
             f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook {ns} '
-            f'xmlns:r="{rel_ns}"><sheets><sheet name="Envíos" sheetId="1" r:id="rId1"/>'
+            f'xmlns:r="{rel_ns}"><sheets><sheet name="{escape(t("Envíos"))}" sheetId="1" r:id="rId1"/>'
             "</sheets></workbook>",
         "xl/_rels/workbook.xml.rels":
             f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships '

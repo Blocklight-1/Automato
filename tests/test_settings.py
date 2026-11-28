@@ -34,12 +34,14 @@ class SettingsStoreTests(unittest.TestCase):
 
     def test_ui_defaults_persist_and_reject_bad_values(self):
         self.assertEqual(self.s.ui(), {"delivery": "gmail_web", "show_advanced": False,
-                                     "terms_version": "", "lssi_notice_seen": False})
+                                     "terms_version": "", "lssi_notice_seen": False,
+                                     "language": "auto"})
         self.s.set_ui(delivery="mailto", show_advanced=True)
         self.assertEqual(Settings(self.data).ui(), {"delivery": "mailto", "show_advanced": True,
-                                                   "terms_version": "", "lssi_notice_seen": False})
+                                                   "terms_version": "", "lssi_notice_seen": False,
+                                                   "language": "auto"})
         for bad in ({"delivery": "ftp"}, {"show_advanced": "si"}, {"otro": 1},
-                    {"lssi_notice_seen": "si"}):
+                    {"lssi_notice_seen": "si"}, {"language": "fr"}):
             with self.subTest(bad=bad), self.assertRaises(SettingsError):
                 self.s.set_ui(**bad)
         (self.data.config_dir / "ui_settings.json").write_text("{roto", encoding="utf-8")
@@ -159,6 +161,28 @@ class SettingsPageTests(unittest.TestCase):
         self.assertFalse(self.page.ai_links.isChecked())
         self.assertFalse(self.page.attachments.isChecked())       # adjuntos apagados
         self.assertTrue(self.page.adv.isHidden())                 # Avanzado oculto
+
+    def test_language_selector(self):
+        from core import i18n
+        self.assertTrue(self.page.lang_buttons["auto"].isChecked())
+        self.page.lang_buttons["en"].click()
+        self.assertEqual(self.settings.ui()["language"], "en")
+        self.assertEqual(i18n.choice_from_settings(self.data.config_dir), "en")
+        self.assertIn("Cierra y vuelve a abrir", self.page.notice.text())   # no cambia en vivo
+        self.page.lang_buttons["es"].click()
+        self.assertEqual(self.page.notice.text(), "Idioma guardado.")
+
+    def test_page_builds_in_english(self):
+        from core import i18n
+        from gui import theme
+        from gui.settings_page import SettingsPage
+        i18n.set_language("en")
+        try:
+            page = SettingsPage(self.settings, theme.TOKENS["light"], verify=lambda: [])
+            self.assertEqual(page.lang_buttons["en"].text(), "English")
+            self.assertTrue(page.lang_buttons["auto"].text().startswith("Automatic"))
+        finally:
+            i18n.set_language("es")
 
     def test_via_saved_immediately(self):
         self.page.via_buttons["mailto"].click()

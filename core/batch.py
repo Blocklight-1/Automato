@@ -21,6 +21,8 @@ from datetime import datetime
 
 from core import permissions
 from core import validation as v
+from core.i18n import N_
+from core.i18n import t as tr
 from core.table_rows import validate_rows
 
 OUTPUTS = {"send": "gmail.send", "draft": "gmail.create_draft"}
@@ -29,29 +31,29 @@ MAX_TEMPLATE_BODY = 20000
 _HOLE = re.compile(r"\{\{|\}\}|\{([^{}\n]{1,64})\}")
 
 TEMPLATE_MESSAGES = {
-    "unknown_field": "La plantilla usa una columna que no existe: {field}.",
-    "bad_braces": "Hay una llave suelta en la plantilla. Para escribir una llave, ponla doble: "
-                  "{{ o }}.",
-    "empty_template": "Escribe el asunto y el cuerpo del correo.",
-    "template_too_long": "La plantilla es demasiado larga.",
+    "unknown_field": N_("La plantilla usa una columna que no existe: {field}."),
+    "bad_braces": N_("Hay una llave suelta en la plantilla. Para escribir una llave, ponla doble: "
+                  "{{ o }}."),
+    "empty_template": N_("Escribe el asunto y el cuerpo del correo."),
+    "template_too_long": N_("La plantilla es demasiado larga."),
 }
 ROW_MESSAGES = {
-    "empty_field": "Una columna que usa la plantilla está vacía en esta fila.",
-    "link_in_cell": "Una celda que usa la plantilla contiene un enlace (Ajustes lo bloquea).",
-    "missing_request": "Falta la petición para la IA.",
-    "ai_row_limit": "Supera el máximo de filas que la IA redacta por lote (Ajustes).",
-    "ai_pending": "La IA aún no ha redactado esta fila.",
-    "ai_failed": "La IA no ha podido redactar esta fila. Puedes reintentarlo.",
-    "recipient_blocked": "El dominio del destinatario está bloqueado en Ajustes.",
-    "recipient_not_allowed": "El dominio del destinatario no está en la lista permitida.",
-    "too_long": "El correo resultante es demasiado largo.",
-    "invalid_content": "El correo no pasa las comprobaciones de seguridad.",
+    "empty_field": N_("Una columna que usa la plantilla está vacía en esta fila."),
+    "link_in_cell": N_("Una celda que usa la plantilla contiene un enlace (Ajustes lo bloquea)."),
+    "missing_request": N_("Falta la petición para la IA."),
+    "ai_row_limit": N_("Supera el máximo de filas que la IA redacta por lote (Ajustes)."),
+    "ai_pending": N_("La IA aún no ha redactado esta fila."),
+    "ai_failed": N_("La IA no ha podido redactar esta fila. Puedes reintentarlo."),
+    "recipient_blocked": N_("El dominio del destinatario está bloqueado en Ajustes."),
+    "recipient_not_allowed": N_("El dominio del destinatario no está en la lista permitida."),
+    "too_long": N_("El correo resultante es demasiado largo."),
+    "invalid_content": N_("El correo no pasa las comprobaciones de seguridad."),
 }
 
 
 class TemplateError(Exception):
     def __init__(self, code: str, field: str = ""):
-        super().__init__(TEMPLATE_MESSAGES[code].format(field=field))
+        super().__init__(tr(TEMPLATE_MESSAGES[code], field=field))
         self.code = code
         self.field = field
 

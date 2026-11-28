@@ -28,6 +28,7 @@ from ctypes import wintypes as wt
 
 from common.ipc import canonical_dumps
 from core import paths, secrets_store, winsec
+from core.i18n import t
 from core.table_reader import validate_table
 from core.table_rows import MappingError, validate_mapping
 
@@ -78,7 +79,7 @@ def _dpapi(data: bytes, entropy: bytes, protect: bool) -> bytes:
     desc = "Automato" if protect else None
     if not fn(ctypes.byref(inp), desc, ctypes.byref(ent), None, None,
               CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out)):
-        raise TableStoreError("crypto_failed", "No se ha podido descifrar la tabla.")
+        raise TableStoreError("crypto_failed", t("No se ha podido descifrar la tabla."))
     try:
         return ctypes.string_at(out.pbData, out.cbData)
     finally:
@@ -95,12 +96,12 @@ def dpapi_unprotect(data: bytes, key: bytes) -> bytes:
 
 def clean_name(name: str) -> str:
     if not isinstance(name, str):
-        raise TableStoreError("bad_name", "El nombre no es válido.")
+        raise TableStoreError("bad_name", t("El nombre no es válido."))
     name = unicodedata.normalize("NFC", " ".join(name.split()))
     if not name or len(name) > MAX_NAME:
-        raise TableStoreError("bad_name", f"El nombre debe tener entre 1 y {MAX_NAME} caracteres.")
+        raise TableStoreError("bad_name", t("El nombre debe tener entre 1 y {max} caracteres.", max=MAX_NAME))
     if any(unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cs") for ch in name):
-        raise TableStoreError("bad_name", "El nombre tiene caracteres no permitidos.")
+        raise TableStoreError("bad_name", t("El nombre tiene caracteres no permitidos."))
     return name
 
 
@@ -116,7 +117,7 @@ class TableStore:
 
     def _check_id(self, table_id: str) -> str:
         if not (isinstance(table_id, str) and _ID.fullmatch(table_id)):
-            raise TableStoreError("not_found", "No se encuentra la tabla.")
+            raise TableStoreError("not_found", t("No se encuentra la tabla."))
         return table_id
 
     def _write(self, path, obj: dict, key: bytes) -> None:
@@ -128,16 +129,16 @@ class TableStore:
         try:
             raw = path.read_bytes()
         except OSError:
-            raise TableStoreError("not_found", "No se encuentra la tabla.") from None
+            raise TableStoreError("not_found", t("No se encuentra la tabla.")) from None
         try:
             return json.loads(_dpapi(raw, key, protect=False).decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
-            raise TableStoreError("damaged", "La tabla está dañada.") from None
+            raise TableStoreError("damaged", t("La tabla está dañada.")) from None
 
     def _key(self, table_id: str) -> bytes:
         key = secrets_store.get(self._key_name(table_id))
         if key is None:
-            raise TableStoreError("damaged", "La tabla está dañada o se borró a medias.")
+            raise TableStoreError("damaged", t("La tabla está dañada o se borró a medias."))
         return key
 
     def _ids(self) -> list[str]:
@@ -163,7 +164,7 @@ class TableStore:
         mapping = self._mapping(mapping or {}, table["headers"], allow_empty=True)
         if len(self._ids()) >= MAX_TABLES:
             raise TableStoreError("too_many_tables",
-                                  f"Ya tienes {MAX_TABLES} tablas guardadas. Borra alguna antes.")
+                                  t("Ya tienes {max} tablas guardadas. Borra alguna antes.", max=MAX_TABLES))
         self.dir.mkdir(parents=True, exist_ok=True)
         winsec.restrict_to_owner(self.dir)
         table_id = secrets.token_hex(16)
@@ -206,7 +207,7 @@ class TableStore:
             table = validate_table(obj["table"])
             mapping = self._mapping(obj["mapping"], table["headers"], allow_empty=True)
         except Exception:
-            raise TableStoreError("damaged", "La tabla está dañada.") from None
+            raise TableStoreError("damaged", t("La tabla está dañada.")) from None
         return {"table": table, "mapping": mapping}
 
     def set_mapping(self, table_id: str, mapping: dict) -> None:
@@ -223,7 +224,7 @@ class TableStore:
         """Borrado criptográfico: primero la clave, después los archivos."""
         table_id = self._check_id(table_id)
         if table_id not in self._ids() and secrets_store.get(self._key_name(table_id)) is None:
-            raise TableStoreError("not_found", "No se encuentra la tabla.")
+            raise TableStoreError("not_found", t("No se encuentra la tabla."))
         self._erase(table_id)
         if self.audit:
             self.audit.write("table_deleted", table_id=table_id)

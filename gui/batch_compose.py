@@ -21,35 +21,42 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QFram
 
 from core import batch as bt
 from core import permissions
+from core.i18n import N_, t, tn
+from core.i18n import t as tr
 from core.table_rows import ROW_MESSAGES as DATA_MESSAGES
+from core.table_rows import row_message
 from gui.widgets import label
 
-STATUS_TEXT = {"ready": "Listo", "review": "Revisar", "ai_pending": "Sin redactar",
-               "ai_failed": "La IA falló", "error": "Error"}
-NO_GMAIL = ("Conecta tu cuenta de Gmail en Ajustes para preparar envíos por lotes: los "
-            "borradores y los envíos se hacen con ella.")
-SEND_OFF = ("Para enviar, activa el envío en Ajustes. Con el modo \"solo borradores\", un lote "
-            "solo puede crear borradores.")
-HOLES = ("Usa {{Columna}} para rellenar con cada fila, por ejemplo: {cols}. Una llave suelta "
-         "se escribe doble: {{{{ o }}}}.")
-NO_REQUEST = ("Esta tabla no tiene columna de petición. Vuelve a importarla y asigna la "
-              "columna \"Petición para la IA\".")
-LSSI = ("Antes de tu primer envío por lotes\n\n"
+STATUS_TEXT = {"ready": N_("Listo"), "review": N_("Revisar"), "ai_pending": N_("Sin redactar"),
+               "ai_failed": N_("La IA falló"), "error": N_("Error")}
+NO_GMAIL = N_("Conecta tu cuenta de Gmail en Ajustes para preparar envíos por lotes: los "
+              "borradores y los envíos se hacen con ella.")
+SEND_OFF = N_("Para enviar, activa el envío en Ajustes. Con el modo \"solo borradores\", un lote "
+              "solo puede crear borradores.")
+HOLES = N_("Usa {{Columna}} para rellenar con cada fila, por ejemplo: {cols}. Una llave suelta "
+           "se escribe doble: {{{{ o }}}}.")
+NO_REQUEST = N_("Esta tabla no tiene columna de petición. Vuelve a importarla y asigna la "
+                "columna \"Petición para la IA\".")
+LSSI = N_("Antes de tu primer envío por lotes\n\n"
         "Si envías comunicaciones comerciales a personas que no te las han pedido, la ley "
         "(LSSI y RGPD en España) puede exigir su consentimiento previo y que les ofrezcas una "
         "forma de darse de baja.\n\nTú eres el responsable de cumplirla. Automato no lo "
         "comprueba.")
-CONFIRM = ("¿Aprobar {n}?\n\n{what}\n\nAutomato firma esta lista: nadie podrá cambiar estos "
+CONFIRM = N_("¿Aprobar {n}?\n\n{what}\n\nAutomato firma esta lista: nadie podrá cambiar estos "
            "correos después. Podrás pausar o cancelar lo que aún no haya salido.")
 
 
 def _row_message(code: str) -> str:
-    return bt.ROW_MESSAGES.get(code) or DATA_MESSAGES.get(code) or "No se puede usar."
+    if code in bt.ROW_MESSAGES:
+        return tr(bt.ROW_MESSAGES[code])
+    if code in DATA_MESSAGES:
+        return row_message(code)
+    return t("No se puede usar.")
 
 
 def _when(send_at: str | None) -> str:
     if not send_at:
-        return "Al aprobar"
+        return t("Al aprobar")
     return datetime.fromisoformat(send_at).strftime("%d/%m/%Y %H:%M")
 
 
@@ -74,12 +81,13 @@ class ComposePanel(QFrame):
         self._reviewed: set[int] = set()
         self._current: int | None = None
         self._editing = False
+        self._busy = False   # la IA está redactando (no se deduce del texto traducido)
         v = QVBoxLayout(self)
         v.setContentsMargins(18, 14, 18, 16)
         v.setSpacing(8)
         self.title = label("", "h3")
         v.addWidget(self.title)
-        self.gmail_note = label(NO_GMAIL, "warnbox", wrap=True)
+        self.gmail_note = label(tr(NO_GMAIL), "warnbox", wrap=True)
         v.addWidget(self.gmail_note)
         self.compose = QWidget()
         self._build_compose(QVBoxLayout(self.compose))
@@ -92,9 +100,9 @@ class ComposePanel(QFrame):
     # ------------------------------------------------------------ preparar
     def _build_compose(self, v: QVBoxLayout) -> None:
         v.setContentsMargins(0, 0, 0, 0)
-        v.addWidget(label("¿Quién escribe los correos?", "key"))
-        self.mode_tpl = QRadioButton("Yo, con una plantilla que se rellena con cada fila")
-        self.mode_ai = QRadioButton("La IA, un correo a medida para cada fila")
+        v.addWidget(label(t("¿Quién escribe los correos?"), "key"))
+        self.mode_tpl = QRadioButton(t("Yo, con una plantilla que se rellena con cada fila"))
+        self.mode_ai = QRadioButton(t("La IA, un correo a medida para cada fila"))
         self.mode_group = QButtonGroup(self)
         for b in (self.mode_tpl, self.mode_ai):
             self.mode_group.addButton(b)
@@ -107,12 +115,12 @@ class ComposePanel(QFrame):
         tv = QVBoxLayout(self.tpl_box)
         tv.setContentsMargins(0, 6, 0, 0)
         self.subject = QLineEdit()
-        self.subject.setPlaceholderText("Asunto, por ejemplo: Tu pedido, {Nombre}")
-        self.subject.setAccessibleName("Asunto de la plantilla")
+        self.subject.setPlaceholderText(t("Asunto, por ejemplo: Tu pedido, {{{name}}}", name=t("Nombre")))
+        self.subject.setAccessibleName(t("Asunto de la plantilla"))
         self.subject.setMaxLength(bt.MAX_TEMPLATE_SUBJECT)
         self.body = QPlainTextEdit()
-        self.body.setPlaceholderText("Hola {Nombre},\n\n…")
-        self.body.setAccessibleName("Cuerpo de la plantilla")
+        self.body.setPlaceholderText(t("Hola {{{name}}},\n\n…", name=t("Nombre")))
+        self.body.setAccessibleName(t("Cuerpo de la plantilla"))
         self.body.setMinimumHeight(140)
         self.holes = label("", "note", wrap=True)
         for w in (self.subject, self.body, self.holes):
@@ -122,18 +130,18 @@ class ComposePanel(QFrame):
         self.ai_box = QWidget()
         av = QVBoxLayout(self.ai_box)
         av.setContentsMargins(0, 6, 0, 0)
-        self.no_request = label(NO_REQUEST, "warnbox", wrap=True)
+        self.no_request = label(tr(NO_REQUEST), "warnbox", wrap=True)
         av.addWidget(self.no_request)
-        av.addWidget(label("La IA solo ve la petición de cada fila y las columnas que marques "
-                           "aquí. Nunca ve las direcciones de correo.", "note", wrap=True))
+        av.addWidget(label(t("La IA solo ve la petición de cada fila y las columnas que marques "
+                             "aquí. Nunca ve las direcciones de correo."), "note", wrap=True))
         self.context_box = QWidget()
         self.context_lay = QVBoxLayout(self.context_box)
         self.context_lay.setContentsMargins(0, 0, 0, 0)
         av.addWidget(self.context_box)
         self.footer = QPlainTextEdit()
-        self.footer.setPlaceholderText("Pie fijo (opcional): firma, aviso legal… Se añade al "
-                                       "final de cada correo, sin pasar por la IA.")
-        self.footer.setAccessibleName("Pie fijo")
+        self.footer.setPlaceholderText(t("Pie fijo (opcional): firma, aviso legal… Se añade al "
+                                         "final de cada correo, sin pasar por la IA."))
+        self.footer.setAccessibleName(t("Pie fijo"))
         self.footer.setMaximumHeight(80)
         av.addWidget(self.footer)
         self.ai_limit = label("", "note", wrap=True)
@@ -141,22 +149,22 @@ class ComposePanel(QFrame):
         v.addWidget(self.ai_box)
 
         v.addSpacing(4)
-        v.addWidget(label("¿Qué hago con cada correo?", "key"))
-        self.out_draft = QRadioButton("Crear un borrador en Gmail (tú lo envías desde Gmail)")
-        self.out_send = QRadioButton("Enviarlo a la hora de su fila (o al aprobar, si no tiene)")
+        v.addWidget(label(t("¿Qué hago con cada correo?"), "key"))
+        self.out_draft = QRadioButton(t("Crear un borrador en Gmail (tú lo envías desde Gmail)"))
+        self.out_send = QRadioButton(t("Enviarlo a la hora de su fila (o al aprobar, si no tiene)"))
         self.out_group = QButtonGroup(self)
         for b in (self.out_draft, self.out_send):
             self.out_group.addButton(b)
             v.addWidget(b)
         self.out_draft.setChecked(True)
-        self.send_off = label(SEND_OFF, "note", wrap=True)
+        self.send_off = label(tr(SEND_OFF), "note", wrap=True)
         v.addWidget(self.send_off)
         row = QHBoxLayout()
         row.addStretch(1)
-        self.cancel_btn = QPushButton("Cancelar")
+        self.cancel_btn = QPushButton(t("Cancelar"))
         self.cancel_btn.setProperty("variant", "quiet")
         self.cancel_btn.clicked.connect(self.close_panel)
-        self.prepare_btn = QPushButton("Preparar los correos")
+        self.prepare_btn = QPushButton(t("Preparar los correos"))
         self.prepare_btn.clicked.connect(self._prepare)
         row.addWidget(self.cancel_btn)
         row.addWidget(self.prepare_btn)
@@ -169,10 +177,10 @@ class ComposePanel(QFrame):
         self._table, self._mapping, self._prepared = table, dict(mapping), None
         self._name = meta["name"]
         self._reviewed.clear()
-        self.title.setText(f"Preparar un envío con «{meta['name']}»")
+        self.title.setText(t("Preparar un envío con «{name}»", name=meta["name"]))
         headers = table["headers"]
         cols = ", ".join("{" + h + "}" for h in headers if h.strip())
-        self.holes.setText(HOLES.format(cols=cols or "{Nombre}"))
+        self.holes.setText(tr(HOLES, cols=cols or "{" + t("Nombre") + "}"))
         while self.context_lay.count():
             w = self.context_lay.takeAt(0).widget()
             if w:
@@ -181,7 +189,7 @@ class ComposePanel(QFrame):
         for i, h in enumerate(headers):
             if i in (mapping.get("email"), mapping.get("request")) or not h.strip():
                 continue
-            cb = QCheckBox(f"Darle a la IA la columna «{h}»")
+            cb = QCheckBox(t("Darle a la IA la columna «{name}»", name=h))
             cb.setChecked(i == mapping.get("name"))
             self.context_lay.addWidget(cb)
             self.context_checks.append((i, cb))
@@ -206,8 +214,8 @@ class ComposePanel(QFrame):
             limit = pol.batches["ai_max_rows"]
         except Exception:  # noqa: BLE001 - política ilegible: lo más estricto
             can_send, limit = False, 0
-        self.ai_limit.setText(f"La IA redacta como máximo {limit} filas por lote (se cambia en "
-                              "Ajustes). Cada fila tarda unos segundos.")
+        self.ai_limit.setText(t("La IA redacta como máximo {limit} filas por lote (se cambia en "
+                               "Ajustes). Cada fila tarda unos segundos.", limit=limit))
         self.out_send.setEnabled(can_send)
         if not can_send:
             self.out_draft.setChecked(True)
@@ -242,12 +250,12 @@ class ComposePanel(QFrame):
         self.summary = label("", "count")
         v.addWidget(self.summary)
         ai_row = QHBoxLayout()
-        self.draft_btn = QPushButton("Redactar con la IA")
+        self.draft_btn = QPushButton(t("Redactar con la IA"))
         self.draft_btn.clicked.connect(lambda: self._draft(None))
-        self.retry_btn = QPushButton("Reintentar las que fallaron")
+        self.retry_btn = QPushButton(t("Reintentar las que fallaron"))
         self.retry_btn.setProperty("variant", "quiet")
         self.retry_btn.clicked.connect(self._retry)
-        self.stop_btn = QPushButton("Detener")
+        self.stop_btn = QPushButton(t("Detener"))
         self.stop_btn.setProperty("variant", "quiet")
         self.stop_btn.clicked.connect(self.stop_requested.emit)
         self.progress = label("", "muted")
@@ -256,7 +264,7 @@ class ComposePanel(QFrame):
         ai_row.addStretch(1)
         v.addLayout(ai_row)
         self.grid = QTableWidget(0, 6)
-        self.grid.setHorizontalHeaderLabels(["", "Fila", "Para", "Asunto", "Envío", "Estado"])
+        self.grid.setHorizontalHeaderLabels(["", t("Fila"), t("Para"), t("Asunto"), t("Envío"), t("Estado")])
         self.grid.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.grid.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.grid.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -265,7 +273,7 @@ class ComposePanel(QFrame):
         hh.setSectionResizeMode(QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(3, QHeaderView.Stretch)
         self.grid.setMinimumHeight(220)
-        self.grid.setAccessibleName("Correos del lote")
+        self.grid.setAccessibleName(t("Correos del lote"))
         self.grid.itemSelectionChanged.connect(self._show_row)
         self.grid.itemChanged.connect(self._on_check)
         v.addWidget(self.grid)
@@ -277,15 +285,15 @@ class ComposePanel(QFrame):
         self.d_problem = label("", "warnbox", wrap=True)
         self.d_subject = QLineEdit()
         self.d_subject.setReadOnly(True)
-        self.d_subject.setAccessibleName("Asunto del correo")
+        self.d_subject.setAccessibleName(t("Asunto del correo"))
         self.d_body = QPlainTextEdit()
         self.d_body.setReadOnly(True)
-        self.d_body.setAccessibleName("Cuerpo del correo")
+        self.d_body.setAccessibleName(t("Cuerpo del correo"))
         self.d_body.setMinimumHeight(150)
-        self.d_reviewed = QCheckBox("He revisado este correo y quiero incluirlo")
+        self.d_reviewed = QCheckBox(t("He revisado este correo y quiero incluirlo"))
         self.d_reviewed.toggled.connect(self._on_reviewed)
         drow = QHBoxLayout()
-        self.edit_btn = QPushButton("Editar")
+        self.edit_btn = QPushButton(t("Editar"))
         self.edit_btn.setProperty("variant", "quiet")
         self.edit_btn.clicked.connect(self._toggle_edit)
         drow.addWidget(self.d_reviewed)
@@ -300,7 +308,7 @@ class ComposePanel(QFrame):
         self.error.hide()
         v.addWidget(self.error)
         arow = QHBoxLayout()
-        self.back_btn = QPushButton("Volver a preparar")
+        self.back_btn = QPushButton(t("Volver a preparar"))
         self.back_btn.setProperty("variant", "quiet")
         self.back_btn.clicked.connect(self._back)
         self.approve_btn = QPushButton("")
@@ -323,6 +331,7 @@ class ComposePanel(QFrame):
         self.compose.hide()
         self.review.show()
         self.progress.setText("")
+        self._busy = False
         self._fill()
         if any(r["status"] == "ai_pending" for r in prepared["rows"]):
             self._draft(None)
@@ -332,18 +341,22 @@ class ComposePanel(QFrame):
         self.retry_btn.setEnabled(False)
         self.stop_btn.setVisible(True)
         self.approve_btn.setEnabled(False)
-        self.progress.setText("La IA está redactando…")
+        self.progress.setText(t("La IA está redactando…"))
+        self._busy = True
         self.draft_requested.emit(self._prepared, rows)
 
     def _retry(self) -> None:
         self._draft({r["row"] for r in self._prepared["rows"] if r["status"] == "ai_failed"})
 
     def on_progress(self, n: int, total: int) -> None:
-        self.progress.setText(f"Redactando {n} de {total}…")
+        self.progress.setText(t("Redactando {n} de {total}…", n=n, total=total))
+        self._busy = True
         self._fill()
 
     def on_drafted(self, done: dict) -> None:
-        self.progress.setText(f"Redactados: {done['ready']}. Fallidos: {done['failed']}.")
+        self.progress.setText(t("Redactados: {ready}. Fallidos: {failed}.", ready=done["ready"],
+                                failed=done["failed"]))
+        self._busy = False
         self._fill()
 
     def on_failed(self, text: str) -> None:
@@ -372,9 +385,9 @@ class ComposePanel(QFrame):
             check.setData(Qt.UserRole, r["row"])
             self.grid.setItem(i, 0, check)
             args = r.get("args") or {}
-            status = STATUS_TEXT.get(r["status"], r["status"])
+            status = tr(STATUS_TEXT.get(r["status"], r["status"]))
             if r["status"] == "error":
-                status = _row_message(r["errors"][0]) if r["errors"] else "Error"
+                status = _row_message(r["errors"][0]) if r["errors"] else t("Error")
             values = [str(r["row"] + 2), args.get("to") or r.get("to") or "",
                       args.get("subject", ""), _when(r.get("send_at")), status]
             for c, val in enumerate(values, start=1):
@@ -393,24 +406,27 @@ class ComposePanel(QFrame):
     def _summary(self) -> None:
         rows = self._prepared["rows"]
         count = {k: sum(1 for r in rows if r["status"] == k) for k in STATUS_TEXT}
-        parts = [f"{count['ready']} listos"]
+        parts = [t("{n} listos", n=count["ready"])]
         if count["review"]:
-            parts.append(f"{count['review']} para revisar")
+            parts.append(t("{n} para revisar", n=count["review"]))
         if count["ai_pending"] or count["ai_failed"]:
-            parts.append(f"{count['ai_pending'] + count['ai_failed']} sin redactar")
+            parts.append(t("{n} sin redactar", n=count["ai_pending"] + count["ai_failed"]))
         if count["error"]:
-            parts.append(f"{count['error']} con errores")
+            parts.append(t("{n} con errores", n=count["error"]))
         self.summary.setText(", ".join(parts))
         ai = any(r.get("source") == "ai" for r in rows)
-        busy = self.progress.text().startswith(("La IA", "Redactando"))
+        busy = self._busy
         self.draft_btn.setVisible(ai)
         self.draft_btn.setEnabled(ai and not busy and count["ai_pending"] > 0)
         self.retry_btn.setVisible(ai and count["ai_failed"] > 0)
         self.retry_btn.setEnabled(not busy)
         self.stop_btn.setVisible(busy)
         n = len(self.included())
-        verb = "enviar" if self._prepared["operation"] == "gmail.send" else "crear"
-        self.approve_btn.setText(f"Aprobar y {verb} {n} correo{'s' if n != 1 else ''}")
+        if self._prepared["operation"] == "gmail.send":
+            text = tn("Aprobar y enviar 1 correo", "Aprobar y enviar {n} correos", n)
+        else:
+            text = tn("Aprobar y crear 1 correo", "Aprobar y crear {n} correos", n)
+        self.approve_btn.setText(text)
         self.approve_btn.setEnabled(n > 0 and not busy)
 
     def included(self) -> set[int]:
@@ -430,7 +446,7 @@ class ComposePanel(QFrame):
             item.setCheckState(Qt.Unchecked)
             self.grid.blockSignals(False)
             self._select(row)
-            self._error("Esta fila tiene avisos: léela y marca \"He revisado este correo\".")
+            self._error(t("Esta fila tiene avisos: léela y marca \"He revisado este correo\"."))
             return
         self._checked[row] = on
         self._summary()
@@ -452,15 +468,17 @@ class ComposePanel(QFrame):
         args = r.get("args") or {}
         self._set_editing(False)
         self.detail.show()
-        self.d_head.setText(f"Fila {row + 2}: para {args.get('to') or r.get('to') or '—'}")
+        self.d_head.setText(t("Fila {n}: para {to}", n=row + 2,
+                              to=args.get("to") or r.get("to") or "—"))
         problem = ""
         if r["status"] == "error":
             problem = _row_message(r["errors"][0]) if r["errors"] else ""
         elif r["status"] == "review":
-            problem = ("Los filtros de seguridad han avisado de algo en este correo "
-                       f"({', '.join(r['warnings'])}). Léelo antes de incluirlo.")
+            problem = t("Los filtros de seguridad han avisado de algo en este correo "
+                        "({warnings}). Léelo antes de incluirlo.",
+                        warnings=", ".join(r["warnings"]))
         elif r["status"] == "ai_failed":
-            problem = bt.ROW_MESSAGES["ai_failed"]
+            problem = tr(bt.ROW_MESSAGES["ai_failed"])
         self.d_problem.setText(problem)
         self.d_problem.setVisible(bool(problem))
         self.d_subject.setText(args.get("subject", ""))
@@ -486,7 +504,7 @@ class ComposePanel(QFrame):
         self._editing = on
         self.d_subject.setReadOnly(not on)
         self.d_body.setReadOnly(not on)
-        self.edit_btn.setText("Guardar cambios" if on else "Editar")
+        self.edit_btn.setText(t("Guardar cambios") if on else t("Editar"))
 
     def _toggle_edit(self) -> None:
         if not self._editing:
@@ -497,7 +515,7 @@ class ComposePanel(QFrame):
         try:
             self.edit_row(self._prepared, row, self.d_subject.text(), self.d_body.toPlainText())
         except Exception:  # noqa: BLE001 - nunca un código interno en pantalla
-            self._error("No se puede editar esta fila.")
+            self._error(t("No se puede editar esta fila."))
             return
         # Un texto editado se vuelve a validar entero: si ahora tiene avisos, hay
         # que revisarlo otra vez.
@@ -518,13 +536,13 @@ class ComposePanel(QFrame):
         if not include:
             return
         if not self.settings.ui().get("lssi_notice_seen"):
-            self._info(LSSI)
+            self._info(tr(LSSI))
             self.settings.set_ui(lssi_notice_seen=True)
-        n = f"{len(include)} correo{'s' if len(include) != 1 else ''}"
-        what = ("Se enviarán desde tu cuenta de Gmail, cada uno a su hora."
+        n = tn("1 correo", "{n} correos", len(include))
+        what = (t("Se enviarán desde tu cuenta de Gmail, cada uno a su hora.")
                 if self._prepared["operation"] == "gmail.send"
-                else "Se crearán como borradores en tu cuenta de Gmail.")
-        if not self._ask(CONFIRM.format(n=n, what=what)):
+                else t("Se crearán como borradores en tu cuenta de Gmail."))
+        if not self._ask(tr(CONFIRM, n=n, what=what)):
             return
         self.approve_btn.setEnabled(False)
         self.approve_requested.emit(self._prepared, include, set(self._reviewed) & include)
@@ -542,8 +560,8 @@ class ComposePanel(QFrame):
         box = QMessageBox(self)
         box.setWindowTitle("Automato")
         box.setText(text)
-        yes = box.addButton("Aprobar", QMessageBox.AcceptRole)
-        no = box.addButton("Cancelar", QMessageBox.RejectRole)
+        yes = box.addButton(t("Aprobar"), QMessageBox.AcceptRole)
+        no = box.addButton(t("Cancelar"), QMessageBox.RejectRole)
         box.setDefaultButton(no)
         box.exec()
         return box.clickedButton() is yes
@@ -552,5 +570,5 @@ class ComposePanel(QFrame):
         box = QMessageBox(self)
         box.setWindowTitle("Automato")
         box.setText(text)
-        box.addButton("Entendido", QMessageBox.AcceptRole)
+        box.addButton(t("Entendido"), QMessageBox.AcceptRole)
         box.exec()

@@ -12,6 +12,7 @@ import sys
 import threading
 from common import safe_errors
 from core import paths
+from core.i18n import t
 
 MUTEX_NAME = "Local\\Automato.GUI"
 ERROR_ALREADY_EXISTS = 183
@@ -360,13 +361,13 @@ def _make_controller():
         # -- lotes (Fase 6, paso 6b) --------------------------------------
         def _batch_run(self, fn) -> None:
             if not self._batch_busy.acquire(blocking=False):
-                self.batch_failed.emit("Ya hay una operación de lotes en curso.")
+                self.batch_failed.emit(t("Ya hay una operación de lotes en curso."))
                 return
 
             def work():
                 try:
                     if self.sup is None:
-                        raise RuntimeError("Automato aún no está en marcha.")
+                        raise RuntimeError(t("Automato aún no está en marcha."))
                     fn(self.sup)
                 except Exception as exc:  # noqa: BLE001 - se muestra al usuario
                     if not self._closing:
@@ -385,7 +386,7 @@ def _make_controller():
                     prepared = sup.prepare_batch(params["table"], params["mapping"],
                                                  params["subject"], params["body"],
                                                  params["output"])
-                prepared["name"] = str(params.get("name") or "Lote")[:100]
+                prepared["name"] = str(params.get("name") or t("Lote"))[:100]
                 self.batch_prepared.emit(prepared)
             self._batch_run(go)
 
@@ -404,7 +405,7 @@ def _make_controller():
         def edit_batch_row(self, prepared: dict, row: int, subject: str, body: str) -> None:
             """Rápido y sin procesos: se valida en el hilo de la ventana."""
             if self.sup is None:
-                raise RuntimeError("Automato aún no está en marcha.")
+                raise RuntimeError(t("Automato aún no está en marcha."))
             self.sup.edit_batch_row(prepared, row, subject, body)
 
         def approve_batch(self, prepared: dict, include: set, reviewed: set) -> None:
@@ -419,7 +420,7 @@ def _make_controller():
 
         def batch_action(self, action: str, batch_id: str) -> None:
             if self.sup is None:
-                raise RuntimeError("Automato aún no está en marcha.")
+                raise RuntimeError(t("Automato aún no está en marcha."))
             {"pause": self.sup.pause_batch, "resume": self.sup.resume_batch,
              "cancel": self.sup.cancel_batch, "forget": self.sup.forget_batch,
              "reapprove": self.sup.reapprove_batch}[action](batch_id)
@@ -562,10 +563,11 @@ def build(argv: list[str], starter=None, provider_service=None):
         n = ctl.pending_count()
         if n:
             from gui.providers_page import ask
-            if not ask(win, "Reiniciar Automato",
-                       f"Hay {n} propuesta(s) esperando tu decisión y se descartarán al "
-                       "reiniciar. El cambio ya está guardado; se aplicará la próxima vez "
-                       "que abras Automato si no reinicias ahora.", "Reiniciar ahora"):
+            if not ask(win, t("Reiniciar Automato"),
+                       t("Hay {n} propuesta(s) esperando tu decisión y se descartarán al "
+                         "reiniciar. El cambio ya está guardado; se aplicará la próxima vez "
+                         "que abras Automato si no reinicias ahora.", n=n),
+                       t("Reiniciar ahora")):
                 return
         win.show_starting()
         ctl.restart()
@@ -639,7 +641,7 @@ def run(argv: list[str]) -> int:
     sys.excepthook = _log_crash
     mutex = acquire_single_instance()
     if mutex is None:
-        message_box("Automato ya está abierto.", MB_ICONINFO)
+        message_box(t("Automato ya está abierto."), MB_ICONINFO)
         return 0
     # Identidad propia en la barra de tareas (si no, Windows agrupa la ventana
     # bajo el icono de Python).

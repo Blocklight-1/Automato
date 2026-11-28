@@ -84,7 +84,7 @@ class TablesService:
         """Resumen para la pantalla: filas listas, con errores y avisos, con el
         número de fila tal como lo ve el usuario en Excel (la cabecera es la 1)."""
         rows = table_rows.validate_rows(table, mapping, now=now)
-        errors = [(r["row"] + 2, table_rows.ROW_MESSAGES[r["errors"][0]])
+        errors = [(r["row"] + 2, table_rows.row_message(r["errors"][0]))
                   for r in rows if r["errors"]]
         dups = sum(1 for r in rows if "duplicate_email" in r["warnings"])
         return {"ok": sum(1 for r in rows if r["ok"]), "bad": len(errors),

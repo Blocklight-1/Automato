@@ -14,6 +14,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from core import i18n, paths  # noqa: E402  (solo biblioteca estándar)
+from core.i18n import t  # noqa: E402
 PYTHONW = Path(sys.executable).with_name("pythonw.exe")
 ICON = ROOT / "gui" / "assets" / "automato.ico"
 
@@ -28,9 +32,10 @@ SCRIPT = (
 
 
 def main() -> int:
+    i18n.init(paths.production_data().config_dir)
     for p in (PYTHONW, ICON, ROOT / "main.py"):
         if not p.is_file():
-            print(f"ERROR: no existe {p}")
+            print(t("ERROR: no existe {path}", path=p))
             return 1
     env = dict(os.environ, AUT_TARGET=str(PYTHONW), AUT_ROOT=str(ROOT), AUT_ICON=str(ICON))
     res = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", SCRIPT],
@@ -38,7 +43,7 @@ def main() -> int:
     if res.returncode != 0:
         print(f"ERROR: {res.stderr.strip()}")
         return 1
-    print(f"Acceso directo creado: {res.stdout.strip()}")
+    print(t("Acceso directo creado: {path}", path=res.stdout.strip()))
     return 0
 
 

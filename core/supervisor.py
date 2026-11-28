@@ -32,6 +32,7 @@ from core import batch as batches
 from core.batch_runner import BatchRunner
 from core.batch_store import BatchStore
 from core.audit_log import KEY_NAME, AuditLog
+from core.i18n import t
 from core.redaction import REGISTRY
 
 CREATE_NO_WINDOW = 0x08000000
@@ -108,10 +109,11 @@ class Supervisor:
         if redirected:
             # Fallo cerrado: con AppData virtualizada, las ACL y los registros
             # no estarían donde se espera y otras sesiones no los verían.
-            raise SupervisorError(
+            raise SupervisorError(t(
                 "Automato se está ejecutando dentro de una aplicación empaquetada que "
-                f"redirige AppData a {redirected}. Ejecútelo desde una terminal normal "
-                "de Windows (PowerShell o Terminal), no desde la terminal de otra app.")
+                "redirige AppData a {redirected}. Ejecútelo desde una terminal normal "
+                "de Windows (PowerShell o Terminal), no desde la terminal de otra app.",
+                redirected=redirected))
         for d in self.data.all_dirs():
             d.mkdir(parents=True, exist_ok=True)
         winsec.restrict_to_owner(self.data.root)
@@ -121,9 +123,9 @@ class Supervisor:
         # Operaciones nuevas de esta versión (p. ej. mail.open_compose).
         self._policy_added = permissions.add_missing_operations(self.data.policy_file)
         if not paths.RUNTIME_PYTHON.exists():
-            raise SupervisorError(
-                f"Falta el Python embebido en {paths.RUNTIME_DIR}. "
-                "Instálelo con: python -I tools\\setup_runtime.py")
+            raise SupervisorError(t(
+                "Falta el Python embebido en {path}. "
+                "Instálelo con: python -I tools\\setup_runtime.py", path=paths.RUNTIME_DIR))
         self.container = winsec.ensure_appcontainer(self.ac_name)
         sid = self.container.sid
         # Mínimo necesario para que el Worker arranque: el runtime embebido,
@@ -387,15 +389,15 @@ class Supervisor:
         with self._cond:
             while True:
                 while idx < len(self.history):
-                    t, body = self.history[idx]
+                    kind, body = self.history[idx]
                     idx += 1
-                    if t == msg_type and (predicate is None or predicate(body)):
+                    if kind == msg_type and (predicate is None or predicate(body)):
                         return body
                 if self.bridge_lost:
-                    raise SupervisorError("el Bridge se ha detenido")
+                    raise SupervisorError(t("el Bridge se ha detenido"))
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise SupervisorError(f"tiempo agotado esperando '{msg_type}'")
+                    raise SupervisorError(t("tiempo agotado esperando '{msg_type}'", msg_type=msg_type))
                 self._cond.wait(remaining)
 
     def wait_any(self, types: tuple[str, ...], since: int = 0,
@@ -406,15 +408,15 @@ class Supervisor:
         with self._cond:
             while True:
                 while idx < len(self.history):
-                    t, body = self.history[idx]
+                    kind, body = self.history[idx]
                     idx += 1
-                    if t in types and (predicate is None or predicate(body)):
-                        return t, body
+                    if kind in types and (predicate is None or predicate(body)):
+                        return kind, body
                 if self.bridge_lost:
-                    raise SupervisorError("el Bridge se ha detenido")
+                    raise SupervisorError(t("el Bridge se ha detenido"))
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise SupervisorError(f"tiempo agotado esperando {types}")
+                    raise SupervisorError(t("tiempo agotado esperando {types}", types=types))
                 self._cond.wait(remaining)
 
     def _wait_pid(self, types: tuple[str, ...], proposal_id: str, since: int,
@@ -424,15 +426,15 @@ class Supervisor:
         with self._cond:
             while True:
                 while idx < len(self.history):
-                    t, body = self.history[idx]
+                    kind, body = self.history[idx]
                     idx += 1
-                    if t in types and body.get("proposal_id") == proposal_id:
-                        return t, body
+                    if kind in types and body.get("proposal_id") == proposal_id:
+                        return kind, body
                 if self.bridge_lost:
-                    raise SupervisorError("el Bridge se ha detenido")
+                    raise SupervisorError(t("el Bridge se ha detenido"))
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise SupervisorError(f"tiempo agotado esperando {types}")
+                    raise SupervisorError(t("tiempo agotado esperando {types}", types=types))
                 self._cond.wait(remaining)
 
     def wait_result(self, proposal_id: str, since: int = 0,
@@ -546,11 +548,11 @@ class Supervisor:
         with self._lock:
             p = self.pending.get(proposal_id)
         if p is None:
-            raise SupervisorError("propuesta desconocida")
+            raise SupervisorError(t("propuesta desconocida"))
         sha = permissions.content_hash({"operation": p["operation"], "args": p["args"]})
         if sha != p["sha256"]:
             self.audit.write("approval_hash_mismatch", proposal_id=proposal_id)
-            raise SupervisorError("el contenido no coincide con su hash")
+            raise SupervisorError(t("el contenido no coincide con su hash"))
         token = approvals.sign(self._approval_key, proposal_id, sha, p["expires"], auto)
         self.audit.write("auto_approved" if auto else "user_approved", proposal_id=proposal_id,
                          sha256=sha, operation=p["operation"])
@@ -653,7 +655,7 @@ class Supervisor:
     def _runner(self, batch_id: str) -> BatchRunner:
         runner = self.batch_runners.get(batch_id)
         if runner is None:
-            raise SupervisorError("lote desconocido")
+            raise SupervisorError(t("lote desconocido"))
         return runner
 
     def pause_batch(self, batch_id: str) -> None:
@@ -677,13 +679,13 @@ class Supervisor:
         pueden repetirse (el conector guarda en disco las filas ejecutadas)."""
         runner = self.batch_runners.get(batch_id)
         if runner is None or runner.state != "needs_approval":
-            raise SupervisorError("no hay un lote pendiente de aprobar")
+            raise SupervisorError(t("no hay un lote pendiente de aprobar"))
         margin = permissions.load_policy(self.data.policy_file).batches["start_margin_seconds"]
         first = int(time.time()) + margin
         rows = [{**m, "not_before": max(m["not_before"], first)}
                 for m in runner.pending_manifest()]
         if not rows:
-            raise SupervisorError("no quedan filas pendientes")
+            raise SupervisorError(t("no quedan filas pendientes"))
         for m in rows:
             runner.rows[m["row"]]["not_before"] = m["not_before"]
         expires = batches.approval_expiry(rows)
@@ -770,7 +772,7 @@ class Supervisor:
         rows = batches.manifest(prepared, include, reviewed, now=time.time(),
                                 margin=settings["start_margin_seconds"])
         if not rows:
-            raise SupervisorError("no hay filas que aprobar")
+            raise SupervisorError(t("no hay filas que aprobar"))
         # Se recalculan los hashes sobre el contenido que se mostró (como en approve()).
         by_row = {r["row"]: r for r in prepared["rows"]}
         for m in rows:
@@ -778,7 +780,7 @@ class Supervisor:
             sha = permissions.content_hash({"operation": r["operation"], "args": r["args"]})
             if sha != m["sha256"]:
                 self.audit.write("approval_hash_mismatch", batch_id=prepared["batch_id"])
-                raise SupervisorError("el contenido del lote no coincide con su hash")
+                raise SupervisorError(t("el contenido del lote no coincide con su hash"))
         expires = batches.approval_expiry(rows)
         mhash = approvals.manifest_hash(rows)
         token = approvals.sign_batch(self._approval_key, prepared["batch_id"], mhash, expires)
@@ -816,9 +818,9 @@ class Supervisor:
         clase la comprueba y la abre en el navegador. El resultado llega como
         evento "gmail_state"."""
         if not oauth.valid_client_id(client_id):
-            raise SupervisorError("identificador de cliente de Google no válido")
+            raise SupervisorError(t("identificador de cliente de Google no válido"))
         if client_secret is not None and not oauth.valid_client_secret(client_secret):
-            raise SupervisorError("secreto de cliente de Google no válido")
+            raise SupervisorError(t("secreto de cliente de Google no válido"))
         self._gmail_client_id = client_id
         self.audit.write("user_gmail_connect")
         body = {"client_id": client_id}

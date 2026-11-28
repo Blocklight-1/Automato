@@ -1,191 +1,197 @@
 <p align="center">
-  <img src="gui/assets/automato.png" alt="Logotipo de Automato" width="128">
+  <img src="gui/assets/automato.png" alt="Automato logo" width="128">
 </p>
 
 <h1 align="center">Automato</h1>
 
+<p align="center"><b>English</b> · <a href="README.es.md">Español</a></p>
+
 <p align="center">
-  <strong>Correo con IA para Windows en el que la IA solo propone y tú decides.</strong><br>
-  Cada propuesta pasa por una frontera de seguridad, espera tu aprobación expresa y
-  la ejecuta un conector aislado.
+  <strong>AI-assisted email for Windows where the AI only proposes and you decide.</strong><br>
+  Every proposal goes through a security boundary, waits for your explicit approval, and
+  is carried out by an isolated connector.
 </p>
 
 <p align="center">
-  Windows 11 · Python 3.14 · Solo biblioteca estándar + PySide6 · Licencia Apache 2.0
+  Windows 11 · Python 3.14 · Standard library only + PySide6 · Apache 2.0 License
 </p>
 
 ---
 
-> **Estado:** en desarrollo activo; la Fase 6 (envíos por lotes) está terminada.
-> Funciona y tiene 631 pruebas automáticas, pero **no ha pasado una auditoría externa** y
-> solo se ha probado en un equipo. Lee [Limitaciones actuales](#limitaciones-actuales)
-> antes de usarlo con tu cuenta real.
+> **Status:** under active development; Phase 6 (batch sending) is finished.
+> It works and has 631 automated tests, but it **has not undergone an external audit** and
+> has only been tested on one machine. Read [Current limitations](#current-limitations)
+> before using it with your real account.
 
-## Índice
-- [Qué hace](#qué-hace)
-- [Por qué es distinto](#por-qué-es-distinto)
-- [Cómo funciona](#cómo-funciona)
-- [Requisitos](#requisitos)
-- [Instalación](#instalación)
-- [Primeros pasos](#primeros-pasos)
-- [Modos de envío](#️-modos-de-envío)
-- [Envíos por lotes](#envíos-por-lotes)
-- [Limitaciones actuales](#limitaciones-actuales)
-- [Pruebas](#pruebas)
-- [Documentación](#documentación)
-- [Sin garantías](#️-sin-garantías-y-bajo-tu-responsabilidad)
-- [Autoría y licencia](#autoría-y-licencia)
+## Table of contents
+- [What it does](#what-it-does)
+- [Why it's different](#why-its-different)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Getting started](#getting-started)
+- [Send modes](#️-send-modes)
+- [Batch sending](#batch-sending)
+- [Current limitations](#current-limitations)
+- [Tests](#tests)
+- [Documentation](#documentation)
+- [No warranty, use at your own risk](#️-no-warranty-use-at-your-own-risk)
+- [Authorship and license](#authorship-and-license)
 
-## Qué hace
-- **Pedir un correo a la IA.** Describes lo que necesitas y para quién. La IA redacta un borrador en el idioma de tu petición y tú lo revisas antes de que pase nada.
-- **Escribir tú el correo**, sin IA, con una **agenda** sacada de tus tablas. Pasa por las mismas comprobaciones y la misma aprobación.
-- **Entregarlo como prefieras:**
-  - como borrador en Gmail (por la API de Google);
-  - abierto en Gmail web, en Outlook web o en tu programa de correo, para que pulses Enviar tú.
-- **Envíos por lotes desde un Excel o un CSV:**
-  - con una plantilla `{Nombre}`, `{Empresa}`... o con un correo a medida redactado por la IA para cada fila;
-  - cada uno a su hora, con revisión de todos los correos y una sola aprobación firmada.
-- **Cualquier proveedor de IA** compatible (NVIDIA NIM, Anthropic, OpenAI y otros), con el modelo y los límites que elijas.
-- **Adjuntos** comprobados por su contenido, **tus datos** (`[TU NOMBRE]`, `[EMPRESA]`) rellenados solos si quieres, y **modos de envío** con margen para deshacer, límites y pausa.
+## What it does
+- **Ask the AI for an email.** You describe what you need and who it is for. The AI writes a draft in the language of your request, and you review it before anything happens.
+- **Write the email yourself**, without AI, with an **address book** taken from your tables. It goes through the same checks and the same approval.
+- **Deliver it the way you prefer:**
+  - as a draft in Gmail (through the Google API);
+  - opened in Gmail web, Outlook web, or your email program, so you press Send yourself.
+- **Batch sending from an Excel or CSV file:**
+  - with a `{Name}`, `{Company}`... template, or with a tailored email written by the AI for each row;
+  - each one at its scheduled time, with a review of every email and a single signed approval.
+- **Any compatible AI provider** (NVIDIA NIM, Anthropic, OpenAI and others), with the model and limits you choose.
+- **Attachments** checked by their content, **your details** (`[YOUR NAME]`, `[COMPANY]`) filled in automatically if you want, and **send modes** with an undo window, limits and pause.
 
-## Por qué es distinto
-La mayoría de las herramientas de correo con IA le dan a la IA las llaves de tu cuenta. Automato hace lo contrario:
+## Why it's different
+Most AI email tools hand the AI the keys to your account. Automato does the opposite:
 
-- **La IA no puede hacer nada sola.** Se ejecuta en un **AppContainer de Windows sin capacidades**: sin red, sin archivos, sin el Administrador de credenciales y sin poder crear procesos. Solo puede devolver texto.
-- **La IA no elige el destinatario.** La dirección tiene que haberla escrito el usuario en la petición, y en los lotes la fija la tabla. La IA no ve las direcciones de los lotes.
-- **Lo que apruebas es exactamente lo que sale.** El Supervisor firma la aprobación sobre el hash del contenido, con una clave que solo existe en memoria, y el conector lo vuelve a comprobar todo antes de actuar.
-- **Los archivos que subes son datos hostiles.** Los CSV y XLSX se leen en otro proceso aislado, con límites, y su XML se lee sin DTD ni entidades.
-- **Todo queda registrado sin contenido.** Cadenas de auditoría con HMAC que detectan manipulaciones y guardan solo hashes y tamaños, nunca textos ni direcciones.
-- **Sin dependencias de terceros** salvo PySide6 para la interfaz, que se instala verificando sus hashes y se comprueba en cada arranque.
+- **The AI cannot do anything on its own.** It runs in a **Windows AppContainer with no capabilities**: no network, no files, no Credential Manager, and no ability to create processes. It can only return text.
+- **The AI does not choose the recipient.** The address must have been typed by the user in the request, and in batches it is set by the table. The AI does not see the batch addresses.
+- **What you approve is exactly what goes out.** The Supervisor signs the approval over the hash of the content, with a key that exists only in memory, and the connector re-checks everything before acting.
+- **The files you upload are hostile data.** CSV and XLSX files are read in a separate isolated process, with limits, and their XML is read without DTDs or entities.
+- **Everything is logged without content.** HMAC audit chains detect tampering and store only hashes and sizes, never texts or addresses.
+- **No third-party dependencies** except PySide6 for the interface, which is installed by verifying its hashes and is checked on every startup.
 
-## Cómo funciona
+## How it works
 ```
-Supervisor (ventana · firma las aprobaciones · Job de Windows que cierra todo al salir)
- └─ Security Bridge — la frontera: esquemas cerrados, filtros y reglas
-     ├─ AI Worker    — AppContainer SIN capacidades (ni red, ni archivos, ni secretos)
-     ├─ AI Gateway   — red SOLO hacia tu proveedor de IA; guarda tu clave; límites
-     └─ Conector     — red SOLO hacia Google; revalida cada orden antes de actuar
- └─ Lector de tablas — AppContainer sin capacidades; lee tus CSV y XLSX y nada más
+Supervisor (window · signs approvals · Windows Job that closes everything on exit)
+ └─ Security Bridge — the boundary: closed schemas, filters and rules
+     ├─ AI Worker    — AppContainer with NO capabilities (no network, no files, no secrets)
+     ├─ AI Gateway   — network ONLY to your AI provider; holds your key; limits
+     └─ Connector    — network ONLY to Google; re-validates every order before acting
+ └─ Table reader — AppContainer with no capabilities; reads your CSV and XLSX files and nothing else
 ```
-Los procesos se hablan por pipes anónimos con mensajes JSON estrictos y numerados. El detalle está en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) y en [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+The processes talk to each other over anonymous pipes with strict, numbered JSON messages. The details are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
-## Requisitos
-- **Windows 11.** Probado en Windows 11 Home; Windows 10 no se ha probado.
-- **Python 3.14** de [python.org](https://www.python.org/), para el Supervisor, el Bridge y el conector.
-- **Opcional:**
-  - una **clave de un proveedor de IA**, solo si quieres que la IA redacte;
-  - una **cuenta de Gmail** y **un proyecto propio en Google Cloud**, solo para crear borradores o enviar por la API.
-- **No hace falta nada más:** las piezas son opcionales y Automato funciona sin IA y sin Gmail.
+## Requirements
+- **Windows 11.** Tested on Windows 11 Home; Windows 10 has not been tested.
+- **Python 3.14** from [python.org](https://www.python.org/), for the Supervisor, the Bridge and the connector.
+- **Optional:**
+  - an **AI provider key**, only if you want the AI to write;
+  - a **Gmail account** and **your own Google Cloud project**, only to create drafts or send through the API.
+- **Nothing else is needed:** every piece is optional and Automato works without AI and without Gmail.
 
-## Instalación
+## Installation
 ```powershell
-git clone [ENLACE AL REPOSITORIO] Automato
+git clone [REPOSITORY LINK] Automato
 cd Automato
 python -I tools\setup_runtime.py
 python -I tools\setup_gui.py
 python -I tools\make_shortcut.py
 ```
-| Script | Qué hace |
+| Script | What it does |
 |---|---|
-| `setup_runtime.py` | Descarga el Python embebido oficial de python.org, verifica la firma Authenticode de sus ejecutables y lo instala en `%LOCALAPPDATA%\Automato\runtime`. Lo usan los procesos aislados. |
-| `setup_gui.py` | Instala PySide6-Essentials en `%LOCALAPPDATA%\Automato\gui-libs`, comprobando hashes y firmas. |
-| `make_shortcut.py` | Crea el acceso directo en el escritorio. |
+| `setup_runtime.py` | Downloads the official embedded Python from python.org, verifies the Authenticode signature of its executables and installs it in `%LOCALAPPDATA%\Automato\runtime`. The isolated processes use it. |
+| `setup_gui.py` | Installs PySide6-Essentials in `%LOCALAPPDATA%\Automato\gui-libs`, checking hashes and signatures. |
+| `make_shortcut.py` | Creates the desktop shortcut. |
 
-> **Ojo:** ejecuta Automato desde una terminal normal de Windows (PowerShell o Terminal), no desde la terminal integrada de otra aplicación empaquetada. Si Windows redirige su carpeta AppData, Automato lo detecta y se niega a arrancar.
+> **Heads up:** run Automato from a regular Windows terminal (PowerShell or Terminal), not from the built-in terminal of another packaged application. If Windows redirects its AppData folder, Automato detects it and refuses to start.
 
-## Primeros pasos
-1. Abre Automato desde el acceso directo (o con `pythonw -I main.py`). La primera vez verás el aviso de responsabilidad.
-2. **IA (opcional):** en *Proveedores de IA*, elige la compañía, guarda tu clave y escoge un modelo de la lista real de tu clave.
-3. **Gmail (opcional):** en *Ajustes → Cuenta de Gmail*, conecta tu cuenta con el identificador y el secreto de **tu propio** proyecto de Google Cloud. La guía paso a paso está en la propia pantalla.
-4. Escribe una petición en *Pedir a la IA*, revisa el borrador y apruébalo.
+## Getting started
+1. Open Automato from the shortcut (or with `pythonw -I main.py`). The first time you will see the responsibility notice.
+2. **AI (optional):** in *AI providers*, choose the company, save your key and pick a model from the real list for your key.
+3. **Gmail (optional):** in *Settings → Gmail account*, connect your account with the client ID and secret of **your own** Google Cloud project. The step-by-step guide is on the screen itself.
+4. Write a request in *Ask the AI*, review the draft and approve it.
 
-Los comandos de la terminal son opcionales (`python -I main.py help`).
+The interface is available in Spanish and English. You choose it in *Settings → Language* (*Automatic* follows the Windows language) and it is applied when you restart Automato.
 
-## ⚠️ Modos de envío
-Con una cuenta de Gmail conectada, en **Ajustes → Qué pasa al aprobar** eliges entre cuatro modos:
+The terminal commands are optional (`python -I main.py help`).
 
-1. **Borrador con aprobación** (por defecto): el correo queda en Borradores y lo envías tú desde Gmail.
-2. **Aprobar = enviar:** al aprobarlo en Automato, se envía.
-3. **Correos manuales sin aprobación:** lo que escribes tú se envía solo; lo que redacta la IA sigue necesitando tu aprobación.
-4. **Todo sin aprobación:** también se envían solos los correos de la IA, **sin que nadie los revise**.
+## ⚠️ Send modes
+With a Gmail account connected, in **Settings → What happens on approval** you choose between four modes:
 
-**El modo 4 quita la principal protección de Automato.** Un texto manipulado, un error del modelo o una petición mal escrita pueden acabar en un correo enviado desde tu cuenta. Para activarlo hay que marcar una casilla expresa, y quedan estas salvaguardas:
-- un margen para deshacer (30 s por defecto);
-- límites por hora y por día (10 y 50 por defecto);
-- un **tope fijo de 400 envíos al día** que nunca se supera (Gmail bloquea a partir de 500);
-- pausa inmediata;
-- un correo con avisos de los filtros nunca sale solo.
+1. **Draft with approval** (default): the email is left in Drafts and you send it yourself from Gmail.
+2. **Approve = send:** when you approve it in Automato, it is sent.
+3. **Manual emails without approval:** what you write yourself is sent automatically; what the AI writes still needs your approval.
+4. **Everything without approval:** the AI's emails are also sent automatically, **with nobody reviewing them**.
 
-## Envíos por lotes
-1. **Importa** un Excel (`.xlsx`) o un CSV en *Envíos por lotes*, o descarga una plantilla y rellénala. Automato te dice qué fila falla y por qué.
-2. **Prepara** el envío con una plantilla o pidiendo a la IA un correo para cada fila. La IA solo ve la petición y las columnas que tú elijas.
-3. **Revisa** todos los correos. Las filas con avisos se aprueban una a una, y puedes editar cualquiera.
-4. **Aprueba.** Automato firma la lista: el conector solo envía lo que coincide byte a byte, a su hora y una sola vez.
-5. **Sigue** el avance en *Envíos en curso*: pausar, reanudar o cancelar.
+**Mode 4 removes Automato's main protection.** Manipulated text, a model error or a badly written request can end up as an email sent from your account. Enabling it requires ticking an explicit checkbox, and these safeguards remain:
+- an undo window (30 s by default);
+- hourly and daily limits (10 and 50 by default);
+- a **fixed cap of 400 sends per day** that is never exceeded (Gmail blocks at 500);
+- immediate pause;
+- an email with filter warnings is never sent automatically.
 
-Las tablas y los lotes se guardan **cifrados** y se borran de verdad (borrado criptográfico). Todos los comportamientos se ajustan en *Ajustes → Envíos por lotes*.
+## Batch sending
+1. **Import** an Excel (`.xlsx`) or CSV file in *Batch sending*, or download a template and fill it in. Automato tells you which row fails and why.
+2. **Prepare** the send with a template or by asking the AI for an email for each row. The AI only sees the request and the columns you choose.
+3. **Review** all the emails. Rows with warnings are approved one by one, and you can edit any of them.
+4. **Approve.** Automato signs the list: the connector only sends what matches byte for byte, at its scheduled time and exactly once.
+5. **Follow** the progress in *Sending in progress*: pause, resume or cancel.
 
-> **Ley:** si envías comunicaciones comerciales, la LSSI y el RGPD (o la ley de tu país) pueden exigir el consentimiento de los destinatarios. Tú eres el responsable de cumplirla.
+Tables and batches are stored **encrypted** and are truly deleted (cryptographic erasure). All behaviors can be adjusted in *Settings → Batch sending*.
 
-## Limitaciones actuales
-Lo que **todavía no** hace o no se ha comprobado, sin adornos:
+> **Law:** if you send commercial communications, anti-spam laws and data protection laws (such as the GDPR, or the law of your country) may require the recipients' consent. You are responsible for complying with them.
 
-**Plataforma e instalación**
-- Solo **Windows**, y solo se ha probado en un equipo con Windows 11 Home.
-- No hay instalador: se instala con scripts de Python desde la terminal.
-- La interfaz solo está **en español**.
+## Current limitations
+What it **does not yet** do or has not been verified, plainly stated:
 
-**Seguridad**
-- **No ha pasado una auditoría externa (pentest).** Cada fase cierra con una revisión de seguridad propia, fuzzing y pruebas de ataque.
-- Las limitaciones conocidas del aislamiento están documentadas en [docs/PHASE5_FINDINGS.md](docs/PHASE5_FINDINGS.md) (I1 a I5) y en [docs/ISOLATION_LIMITS.md](docs/ISOLATION_LIMITS.md). Por ejemplo: un programa que se ejecute con tu mismo usuario de Windows puede leer el Administrador de credenciales.
-- Con el modo "todo sin aprobación", un Bridge comprometido podría hacer salir correos (I1).
+**Platform and installation**
+- **Windows** only, and only tested on one machine running Windows 11 Home.
+- There is no installer: it is installed with Python scripts from the terminal.
+- The interface is available only in Spanish and English.
 
-**Correo y Gmail**
-- La API solo funciona con **Gmail**. Cada usuario necesita **su propio proyecto de Google Cloud**, porque Automato no trae credenciales de Google.
-- Con el permiso `gmail.compose`, Automato **no lee tu bandeja**: no detecta los rebotes que llegan como correo, solo los errores de la API.
-- No se sabe si el límite diario de Gmail (500) se aplica igual por la API: Automato lo trata como si sí.
-- Abrir el correo en Gmail web u Outlook web lo deja en el historial del navegador. Es una decisión de diseño.
+**Security**
+- **It has not undergone an external audit (pentest).** Each phase closes with its own security review, fuzzing and attack tests.
+- The known isolation limitations are documented in [docs/PHASE5_FINDINGS.md](docs/PHASE5_FINDINGS.md) (I1 to I5) and in [docs/ISOLATION_LIMITS.md](docs/ISOLATION_LIMITS.md). For example: a program running under your same Windows user can read the Credential Manager.
+- With the "everything without approval" mode, a compromised Bridge could cause emails to be sent (I1).
 
-**IA**
-- Probado a fondo con **NVIDIA NIM**. Anthropic no se ha probado con una clave real, y algunos modelos fallan o devuelven respuestas vacías (ver [docs/PHASE2_REPORT.md](docs/PHASE2_REPORT.md)).
-- La IA no puede escribir enlaces. Si un correo necesita uno, escríbelo tú.
+**Email and Gmail**
+- The API only works with **Gmail**. Each user needs **their own Google Cloud project**, because Automato does not ship Google credentials.
+- With the `gmail.compose` permission, Automato **does not read your inbox**: it does not detect bounces that arrive as email, only API errors.
+- It is not known whether Gmail's daily limit (500) applies equally through the API: Automato treats it as if it does.
+- Opening the email in Gmail web or Outlook web leaves it in the browser history. This is a design decision.
 
-**Envíos por lotes**
-- Solo avanzan **con Automato abierto**. Al cerrarlo, lo pendiente queda en pausa.
-- La IA redacta como máximo 200 filas por lote (ajustable). Con muchas filas, la revisión depende de tu atención.
-- No se admite el `.xls` antiguo (hay que guardarlo como `.xlsx`). Las fechas de los libros de Excel "desde 1904" (Mac antiguo) no se interpretan bien: esas filas quedan en error.
-- Las pantallas de lotes son recientes y aún no se han usado con envíos reales.
+**AI**
+- Thoroughly tested with **NVIDIA NIM**. Anthropic has not been tested with a real key, and some models fail or return empty responses (see [docs/PHASE2_REPORT.md](docs/PHASE2_REPORT.md)).
+- The AI cannot write links. If an email needs one, write it yourself.
 
-## Pruebas
+**Batch sending**
+- Batches only progress **while Automato is open**. When you close it, anything pending is paused.
+- The AI writes at most 200 rows per batch (adjustable). With many rows, the review depends on your attention.
+- The old `.xls` format is not supported (save it as `.xlsx`). Dates in Excel workbooks using the "1904 date system" (old Mac) are not interpreted correctly: those rows end up as errors.
+- The batch screens are recent and have not yet been used with real sends.
+
+## Tests
 ```powershell
 python -I run_tests.py
 python -I run_tests.py -k test_tables
 python -I tools\fuzz.py 60
 ```
-- `run_tests.py` ejecuta las **631 pruebas**, que incluyen aislamiento real en AppContainer, ataques simulados y la interfaz sin pantalla.
-- `-k` filtra por nombre.
-- `fuzz.py` hace fuzzing de los lectores (IPC, validación, política, adjuntos, CSV y XLSX).
+- `run_tests.py` runs the **631 tests**, which include real AppContainer isolation, simulated attacks and the headless interface.
+- `-k` filters by name.
+- `fuzz.py` fuzzes the readers (IPC, validation, policy, attachments, CSV and XLSX).
 
-`tests/test_static_guards.py` vigila que no aparezcan rutas de red, procesos, envíos ni auditoría con contenido sin revisar.
+`tests/test_static_guards.py` makes sure no unreviewed network paths, processes, sends or content-bearing audit entries appear.
 
-## Documentación
-| Documento | Contenido |
+## Documentation
+The technical documents in `docs/` are **in Spanish only**.
+
+| Document | Contents |
 |---|---|
-| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Procesos, flujo, protocolo y decisiones |
-| [THREAT_MODEL.md](docs/THREAT_MODEL.md) | Activos, atacantes y defensas |
-| [ATTACK_SURFACE.md](docs/ATTACK_SURFACE.md) | Mapa de la superficie de ataque, incluida la de los lotes |
-| [ISOLATION_LIMITS.md](docs/ISOLATION_LIMITS.md) | Qué está verificado del aislamiento y qué no |
-| [PENTEST_GUIDE.md](docs/PENTEST_GUIDE.md) | Guía para quien quiera auditarlo |
-| [PROVIDERS.md](docs/PROVIDERS.md) | Proveedores de IA |
-| Informes de cierre | [Fase 1](docs/PHASE1_REPORT.md) · [Fase 2](docs/PHASE2_REPORT.md) · [Fase 3](docs/PHASE3_REPORT.md) · [Fase 4](docs/PHASE4_REPORT.md) · [Fase 5](docs/PHASE5_REPORT.md) · [Fase 6](docs/PHASE6_REPORT.md) |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Processes, flow, protocol and decisions |
+| [THREAT_MODEL.md](docs/THREAT_MODEL.md) | Assets, attackers and defenses |
+| [ATTACK_SURFACE.md](docs/ATTACK_SURFACE.md) | Attack surface map, including that of batches |
+| [ISOLATION_LIMITS.md](docs/ISOLATION_LIMITS.md) | What is verified about the isolation and what is not |
+| [PENTEST_GUIDE.md](docs/PENTEST_GUIDE.md) | Guide for anyone who wants to audit it |
+| [PROVIDERS.md](docs/PROVIDERS.md) | AI providers |
+| Closing reports | [Phase 1](docs/PHASE1_REPORT.md) · [Phase 2](docs/PHASE2_REPORT.md) · [Phase 3](docs/PHASE3_REPORT.md) · [Phase 4](docs/PHASE4_REPORT.md) · [Phase 5](docs/PHASE5_REPORT.md) · [Phase 6](docs/PHASE6_REPORT.md) |
 
-## ⚠️ Sin garantías y bajo tu responsabilidad
-Automato se ofrece **"tal cual", sin garantías de ningún tipo**. Su autor **no se hace responsable** de lo que cada persona haga con él: tú eres el único responsable de los correos que envíes, de a quién se los envíes y de cumplir las leyes que te apliquen (por ejemplo, el RGPD y la LSSI si envías comunicaciones comerciales). Este aviso se aplica hasta donde lo permita la ley. El texto completo está en las secciones 7 y 8 de la [licencia](LICENSE).
+## ⚠️ No warranty, use at your own risk
+Automato is provided **"as is", without warranties of any kind**. Its author **accepts no responsibility** for what each person does with it: you are solely responsible for the emails you send, for whom you send them to, and for complying with the laws that apply to you (for example, the GDPR and anti-spam rules if you send commercial communications). This notice applies to the fullest extent permitted by law. The full text is in sections 7 and 8 of the [license](LICENSE).
 
-## Autoría y licencia
-- **Creador original:** Blocklight ([GitHub: Blocklight-1](https://github.com/Blocklight-1)).
-- **Repositorio original:** [ENLACE AL REPOSITORIO]
-- **Licencia:** [Apache License 2.0](LICENSE). Puedes usarlo, modificarlo y distribuirlo. Si redistribuyes Automato, con o sin cambios, debes conservar el archivo [NOTICE](NOTICE), con la atribución al creador original, y marcar los archivos que hayas modificado.
+## Authorship and license
+- **Original creator:** Blocklight ([GitHub: Blocklight-1](https://github.com/Blocklight-1)).
+- **Original repository:** [REPOSITORY LINK]
+- **License:** [Apache License 2.0](LICENSE). You may use, modify and distribute it. If you redistribute Automato, with or without changes, you must keep the [NOTICE](NOTICE) file, which credits the original creator, and mark the files you have modified.
 
-## Marcas
-Microsoft, Excel, Outlook y Windows son marcas de Microsoft Corporation. Google y Gmail son marcas de Google LLC. NVIDIA es una marca de NVIDIA Corporation. Anthropic es una marca de Anthropic, PBC. Thunderbird es una marca de la Mozilla Foundation. Automato es un proyecto independiente y no está afiliado, patrocinado ni respaldado por ninguna de ellas.
+## Trademarks
+Microsoft, Excel, Outlook and Windows are trademarks of Microsoft Corporation. Google and Gmail are trademarks of Google LLC. NVIDIA is a trademark of NVIDIA Corporation. Anthropic is a trademark of Anthropic, PBC. Thunderbird is a trademark of the Mozilla Foundation. Automato is an independent project and is not affiliated with, sponsored by, or endorsed by any of them.

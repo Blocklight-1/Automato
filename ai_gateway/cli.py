@@ -19,6 +19,21 @@ from ai_gateway.rate_limit import RateLimiter
 from core import paths, secrets_store, winsec
 from core import validation as v
 from core.audit_log import AuditLog
+from core.i18n import N_, t
+
+
+PROVIDER_ERRORS = {
+    "unauthorized": N_("El proveedor rechaza la clave (401). Revísela con provider set-key."),
+    "forbidden": N_("Acceso denegado por el proveedor (403)."),
+    "not_found": N_("Este proveedor no ofrece listado de modelos (404). Use --model."),
+    "models_not_supported": N_("La respuesta no es un listado de modelos. Use --model."),
+    "rate_limited": N_("El proveedor limita las peticiones (429). Espere un momento."),
+    "redirect_refused": N_("El proveedor intentó redirigir a otra dirección: bloqueado."),
+    "tls_error": N_("Certificado TLS no válido: conexión rechazada."),
+    "timeout": N_("El proveedor no respondió a tiempo."),
+    "connection_failed": N_("No se pudo conectar con el proveedor."),
+    "response_too_large": N_("Respuesta demasiado grande: cortada."),
+}
 
 
 class CliError(Exception):
@@ -36,29 +51,31 @@ def obtain_key(prompt: str, from_clipboard: bool, read_key) -> str:
             key = take_text().strip()
         except ClipboardError as e:
             raise CliError(str(e)) from None
-        print("Clave leída del portapapeles (el portapapeles se ha vaciado).")
+        print(t("Clave leída del portapapeles (el portapapeles se ha vaciado)."))
     else:
-        print("(Al escribir o pegar no se verá nada; es normal. Pegue con clic derecho "
-              "y pulse Enter.)")
+        print(t("(Al escribir o pegar no se verá nada; es normal. Pegue con clic derecho "
+                "y pulse Enter.)"))
         key = read_key(prompt).strip()
     if any(not c.isprintable() for c in key):
-        raise CliError("Se recibió un carácter de control: probablemente Ctrl+V no pegó la "
-                       "clave. Copie la clave y repita el comando añadiendo --from-clipboard.")
+        raise CliError(t("Se recibió un carácter de control: probablemente Ctrl+V no pegó la "
+                         "clave. Copie la clave y repita el comando añadiendo --from-clipboard."))
     if not key:
-        raise CliError("No se recibió ninguna clave.")
+        raise CliError(t("No se recibió ninguna clave."))
     if not 8 <= len(key) <= 2000:
-        raise CliError(f"La clave recibida tiene {len(key)} caracteres: longitud no válida.")
+        raise CliError(t("La clave recibida tiene {n} caracteres: longitud no válida.", n=len(key)))
     bad = [(i, c) for i, c in enumerate(key, 1) if not c.isascii() or c.isspace()]
     if bad:
         # Se describe SOLO el carácter extraño (espacio, guion tipográfico...),
         # nunca la clave: esos caracteres no forman parte de una clave real.
         import unicodedata
-        detail = ", ".join(f"posición {i}: U+{ord(c):04X} {unicodedata.name(c, 'sin nombre')}"
+        detail = ", ".join(t("posición {i}: U+{code} {name}", i=i, code=f"{ord(c):04X}",
+                             name=unicodedata.name(c, t("sin nombre")))
                            for i, c in bad[:3])
-        raise CliError(f"La clave contiene caracteres que no pueden ser parte de una API key "
-                       f"({detail}). Suele ocurrir al copiar desde una web: copie de nuevo "
-                       f"solo la clave, o péguela con clic derecho sin --from-clipboard.")
-    print(f"Clave recibida: {len(key)} caracteres.")
+        raise CliError(t("La clave contiene caracteres que no pueden ser parte de una API key "
+                         "({detail}). Suele ocurrir al copiar desde una web: copie de nuevo "
+                         "solo la clave, o péguela con clic derecho sin --from-clipboard.",
+                         detail=detail))
+    print(t("Clave recibida: {n} caracteres.", n=len(key)))
     return key
 
 
@@ -78,7 +95,7 @@ class ProviderCli:
 
     def _get(self, pid: str) -> dict:
         if pid not in self.cfg.data["providers"]:
-            raise CliError(f"No existe el proveedor '{pid}'. Use: provider list")
+            raise CliError(t("No existe el proveedor '{pid}'. Use: provider list", pid=pid))
         return self.cfg.provider(pid)
 
     def client(self, pid: str) -> PinnedClient:
@@ -87,7 +104,8 @@ class ProviderCli:
         if p["requires_key"]:
             raw = secrets_store.get(pc.key_name(pid))
             if raw is None:
-                raise CliError(f"'{pid}' no tiene API key guardada. Use: provider set-key {pid}")
+                raise CliError(t("'{pid}' no tiene API key guardada. Use: provider set-key {pid}",
+                                 pid=pid))
             key = raw.decode("utf-8")
         lim = self.cfg.limits
         return PinnedClient(p["base_url"], api_key=key, timeout=lim["timeout_seconds"],
@@ -99,16 +117,17 @@ class ProviderCli:
             token_param: str | None, json_mode: bool | None, no_key: bool,
             read_key=getpass.getpass, from_clipboard: bool = False) -> None:
         if not pc.PROVIDER_ID.fullmatch(pid):
-            raise CliError("Identificador no válido: minúsculas, números, '-' o '_' (2-32).")
+            raise CliError(t("Identificador no válido: minúsculas, números, '-' o '_' (2-32)."))
         if pid in self.cfg.data["providers"]:
-            raise CliError(f"'{pid}' ya existe.")
+            raise CliError(t("'{pid}' ya existe.", pid=pid))
         if preset:
             if preset not in pc.PRESETS:
-                raise CliError(f"Plantilla desconocida. Disponibles: {', '.join(pc.PRESETS)}")
+                raise CliError(t("Plantilla desconocida. Disponibles: {names}",
+                                 names=", ".join(pc.PRESETS)))
             p = dict(pc.PRESETS[preset])
         else:
             if not base_url:
-                raise CliError("Indique --preset o --base-url.")
+                raise CliError(t("Indique --preset o --base-url."))
             p = {"name": name or pid, "dialect": "openai_compatible", "base_url": base_url,
                  "token_param": "max_tokens", "json_mode": False, "requires_key": True}
         if base_url:
@@ -126,24 +145,24 @@ class ProviderCli:
             p["base_url"] = pc.validate_base_url(p["base_url"])
             pc.validate_provider(p)
         except v.ValidationError as e:
-            raise CliError(f"Configuración no válida ({e.code}).") from None
+            raise CliError(t("Configuración no válida ({code}).", code=e.code)) from None
         if p["requires_key"]:
-            key = obtain_key(f"API key de {p['name']}: ", from_clipboard, read_key)
+            key = obtain_key(t("API key de {name}: ", name=p["name"]), from_clipboard, read_key)
             secrets_store.put(pc.key_name(pid), key.encode("utf-8"))
         self.cfg.data["providers"][pid] = p
         if not self.cfg.active_id:
             self.cfg.data["active"] = pid
         self._save("provider_added", provider=pid, base_url=p["base_url"],
                    key_stored=p["requires_key"])
-        print(f"Proveedor '{pid}' añadido ({p['base_url']}).")
-        print(f"Siguiente paso: python -I main.py provider select {pid}")
+        print(t("Proveedor '{pid}' añadido ({url}).", pid=pid, url=p["base_url"]))
+        print(t("Siguiente paso: python -I main.py provider select {pid}", pid=pid))
 
     def set_key(self, pid: str, read_key=getpass.getpass, from_clipboard: bool = False) -> None:
         p = self._get(pid)
-        key = obtain_key(f"Nueva API key de {p['name']}: ", from_clipboard, read_key)
+        key = obtain_key(t("Nueva API key de {name}: ", name=p["name"]), from_clipboard, read_key)
         secrets_store.put(pc.key_name(pid), key.encode("utf-8"))
         self.audit.write("provider_key_replaced", provider=pid)
-        print("Clave guardada en Windows Credential Manager.")
+        print(t("Clave guardada en Windows Credential Manager."))
 
     def models(self, pid: str) -> list[str]:
         p = self._get(pid)
@@ -160,27 +179,28 @@ class ProviderCli:
         if not model:
             ids = self.models(pid)
             if not ids:
-                raise CliError("El proveedor no ha devuelto modelos. Indíquelo con --model.")
+                raise CliError(t("El proveedor no ha devuelto modelos. Indíquelo con --model."))
             for i, mid in enumerate(ids, 1):
                 kind = pc.non_chat_kind(mid)
-                print(f"{i:4}  {mid}" + (f"   (no es de chat: {kind})" if kind else ""))
-            choice = ask("Número del modelo: ").strip()
+                print(f"{i:4}  {mid}" + (t("   (no es de chat: {kind})", kind=t(kind)) if kind else ""))
+            choice = ask(t("Número del modelo: ")).strip()
             if not choice.isdigit() or not 1 <= int(choice) <= len(ids):
-                raise CliError("Selección no válida.")
+                raise CliError(t("Selección no válida."))
             model = ids[int(choice) - 1]
         if not pc.MODEL_ID.fullmatch(model):
-            raise CliError("Nombre de modelo no válido.")
+            raise CliError(t("Nombre de modelo no válido."))
         kind = pc.non_chat_kind(model)
         if kind:
-            print(f"AVISO: por su nombre, '{model}' parece un modelo de {kind}, no de chat: "
-                  "probablemente no sepa redactar correos.")
-            if ask("¿Elegirlo de todas formas? Escriba 'si': ").strip().lower() != "si":
-                print("Cancelado. No se ha cambiado el modelo.")
+            print(t("AVISO: por su nombre, '{model}' parece un modelo de {kind}, no de chat: "
+                    "probablemente no sepa redactar correos.", model=model, kind=t(kind)))
+            if ask(t("¿Elegirlo de todas formas? Escriba 'si': ")).strip().lower() \
+                    not in ("si", "yes"):
+                print(t("Cancelado. No se ha cambiado el modelo."))
                 return
         p["model"] = model
         self.cfg.data["active"] = pid
         self._save("provider_selected", provider=pid, model=model)
-        print(f"Activo: {p['name']} · modelo {model}")
+        print(t("Activo: {name} · modelo {model}", name=p["name"], model=model))
 
     def limits(self, rpm, rpd, max_tokens, timeout) -> None:
         lim = dict(self.cfg.limits)
@@ -194,7 +214,7 @@ class ProviderCli:
             pc.parse(__import__("json").dumps(self.cfg.data).encode())
         except v.ValidationError:
             self.cfg.data["limits"] = old
-            raise CliError("Valor fuera de rango (ver: provider show).") from None
+            raise CliError(t("Valor fuera de rango (ver: provider show).")) from None
         self._save("limits_changed", before=old, after=lim)
         self.show()
 
@@ -205,19 +225,19 @@ class ProviderCli:
         if pid is None:
             active = self.cfg.active()
             if not active:
-                raise CliError("No hay proveedor activo. Use: provider select <id>")
+                raise CliError(t("No hay proveedor activo. Use: provider select <id>"))
             pid = active[0]
         p = self._get(pid)
         model = model or p["model"]
         if not model or not pc.MODEL_ID.fullmatch(model):
-            raise CliError("Indique un modelo válido con --model (o elija uno con provider select).")
+            raise CliError(t("Indique un modelo válido con --model (o elija uno con provider select)."))
         old = {m: dict(lim) for m, lim in p.get("model_limits", {}).items()}
         per_model = {m: dict(lim) for m, lim in old.items()}
         if reset:
             per_model.pop(model, None)
         else:
             if timeout is None and max_tokens is None:
-                raise CliError("Indique --timeout, --max-tokens o --reset.")
+                raise CliError(t("Indique --timeout, --max-tokens o --reset."))
             lim = per_model.setdefault(model, {})
             if timeout is not None:
                 lim["timeout_seconds"] = timeout
@@ -234,95 +254,89 @@ class ProviderCli:
                 p["model_limits"] = old
             else:
                 p.pop("model_limits", None)
-            raise CliError(f"Valor fuera de rango: tiempo {pc.TIMEOUT_RANGE[0]}-"
-                           f"{pc.TIMEOUT_RANGE[1]} s, tokens {pc.TOKENS_RANGE[0]}-"
-                           f"{pc.TOKENS_RANGE[1]}.") from None
+            raise CliError(t("Valor fuera de rango: tiempo {t0}-{t1} s, tokens {k0}-{k1}.",
+                             t0=pc.TIMEOUT_RANGE[0], t1=pc.TIMEOUT_RANGE[1],
+                             k0=pc.TOKENS_RANGE[0], k1=pc.TOKENS_RANGE[1])) from None
         self._save("model_limits_changed", provider=pid, model=model,
                    before=old.get(model, {}), after=per_model.get(model, {}))
         self.show()
 
     def remove(self, pid: str, ask=input) -> None:
         p = self._get(pid)
-        if ask(f"¿Eliminar '{pid}' ({p['name']}) y su API key? Escriba 'si': ").strip().lower() != "si":
-            print("Cancelado.")
+        if ask(t("¿Eliminar '{pid}' ({name}) y su API key? Escriba 'si': ",
+                 pid=pid, name=p["name"])).strip().lower() not in ("si", "yes"):
+            print(t("Cancelado."))
             return
         secrets_store.delete(pc.key_name(pid))
         del self.cfg.data["providers"][pid]
         if self.cfg.active_id == pid:
             self.cfg.data["active"] = ""
         self._save("provider_removed", provider=pid)
-        print(f"'{pid}' eliminado.")
+        print(t("'{pid}' eliminado.", pid=pid))
 
     def show(self) -> None:
         lim = self.cfg.limits
         usage = RateLimiter(self.data.state_dir / "gateway_usage.json",
                             lim["requests_per_minute"], lim["requests_per_day"]).usage()
         active = self.cfg.active()
-        print("PROVEEDOR ACTIVO")
+        print(t("PROVEEDOR ACTIVO"))
         if active:
             pid, p = active
-            print(f"  {pid}: {p['name']}  ·  modelo: {p['model'] or '(sin elegir)'}")
+            print(t("  {pid}: {name}  ·  modelo: {model}", pid=pid, name=p["name"],
+                    model=p["model"] or t("(sin elegir)")))
         else:
-            print("  (ninguno)  ->  python -I main.py provider add ...")
-        print("\nLÍMITES (ajustables con: provider limits ...)")
-        print(f"  Peticiones por minuto ...... {lim['requests_per_minute']:>8}   --rpm")
-        print(f"  Peticiones por día ......... {lim['requests_per_day']:>8}   --rpd"
-              f"   (usadas hoy: {usage['today']})")
-        print(f"  Tokens máximos por respuesta {lim['max_output_tokens']:>8}   --max-tokens")
-        print(f"  Tiempo máximo de espera (s)  {lim['timeout_seconds']:>8}   --timeout")
+            print(t("  (ninguno)  ->  python -I main.py provider add ..."))
+        print("\n" + t("LÍMITES (ajustables con: provider limits ...)"))
+        print(t("  Peticiones por minuto ......") + f" {lim['requests_per_minute']:>8}   --rpm")
+        print(t("  Peticiones por día .........") + f" {lim['requests_per_day']:>8}   --rpd"
+              + t("   (usadas hoy: {n})", n=usage["today"]))
+        print(t("  Tokens máximos por respuesta") + f" {lim['max_output_tokens']:>8}   --max-tokens")
+        print(t("  Tiempo máximo de espera (s) ") + f" {lim['timeout_seconds']:>8}   --timeout")
         if active and active[1]["model"]:
             p = active[1]
             own = p.get("model_limits", {}).get(p["model"], {})
             eff = pc.effective_limits(lim, p)
-            print(f"\nMODELO ACTIVO {p['model']}  (ajustable con: provider model-limits ...)")
+            print("\n" + t("MODELO ACTIVO {model}  (ajustable con: provider model-limits ...)",
+                            model=p["model"]))
             for key, label, flag in (
-                    ("max_output_tokens", "Tokens máximos por respuesta", "--max-tokens"),
-                    ("timeout_seconds", "Tiempo máximo de espera (s) ", "--timeout")):
-                origin = "propio del modelo" if key in own else "global"
+                    ("max_output_tokens", t("Tokens máximos por respuesta"), "--max-tokens"),
+                    ("timeout_seconds", t("Tiempo máximo de espera (s) "), "--timeout")):
+                origin = t("propio del modelo") if key in own else t("global")
                 print(f"  {label} {eff[key]:>8}   {flag}   ({origin})")
-            print(f"  Espera máxima de una tarea   {pc.task_wait_seconds(eff):>8} s   "
-                  f"({pc.MAX_LLM_CALLS_PER_TASK} llamadas como máximo)")
-        print("\nPROVEEDORES")
+            print(t("  Espera máxima de una tarea  ") + f" {pc.task_wait_seconds(eff):>8} s   "
+                  + t("({n} llamadas como máximo)", n=pc.MAX_LLM_CALLS_PER_TASK))
+        print("\n" + t("PROVEEDORES"))
         if not self.cfg.data["providers"]:
-            print("  (ninguno)")
+            print(t("  (ninguno)"))
         for pid, p in sorted(self.cfg.data["providers"].items()):
-            key = "no necesita" if not p["requires_key"] else (
-                "guardada" if secrets_store.get(pc.key_name(pid)) else "FALTA")
+            key = t("no necesita") if not p["requires_key"] else (
+                t("guardada") if secrets_store.get(pc.key_name(pid)) else t("FALTA"))
             mark = "*" if pid == self.cfg.active_id else " "
             print(f" {mark} {pid:<12} {p['name']}")
-            print(f"     dirección: {p['base_url']}   clave: {key}   modelo: {p['model'] or '-'}")
+            print(t("     dirección: {url}   clave: {key}   modelo: {model}",
+                    url=p["base_url"], key=key, model=p["model"] or "-"))
             for m, ml in sorted(p.get("model_limits", {}).items()):
                 parts = []
                 if "timeout_seconds" in ml:
                     parts.append(f"{ml['timeout_seconds']} s")
                 if "max_output_tokens" in ml:
-                    parts.append(f"{ml['max_output_tokens']} tokens")
-                print(f"     límites de {m}: {', '.join(parts)}")
+                    parts.append(t("{n} tokens", n=ml["max_output_tokens"]))
+                print(t("     límites de {m}: {parts}", m=m, parts=", ".join(parts)))
 
     @staticmethod
     def _explain(e: ProviderError) -> str:
-        return {
-            "unauthorized": "El proveedor rechaza la clave (401). Revísela con provider set-key.",
-            "forbidden": "Acceso denegado por el proveedor (403).",
-            "not_found": "Este proveedor no ofrece listado de modelos (404). Use --model.",
-            "models_not_supported": "La respuesta no es un listado de modelos. Use --model.",
-            "rate_limited": "El proveedor limita las peticiones (429). Espere un momento.",
-            "redirect_refused": "El proveedor intentó redirigir a otra dirección: bloqueado.",
-            "tls_error": "Certificado TLS no válido: conexión rechazada.",
-            "timeout": "El proveedor no respondió a tiempo.",
-            "connection_failed": "No se pudo conectar con el proveedor.",
-            "response_too_large": "Respuesta demasiado grande: cortada.",
-        }.get(e.code, f"Error del proveedor ({e.code}).")
+        text = PROVIDER_ERRORS.get(e.code)
+        return t(text) if text else t("Error del proveedor ({code}).", code=e.code)
 
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="main.py provider",
-                                 description="Gestión de proveedores de IA")
+                                 description=t("Gestión de proveedores de IA"))
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("show", help="proveedor activo, límites y proveedores")
-    sub.add_parser("list", help="igual que show")
-    sub.add_parser("presets", help="plantillas disponibles")
-    a = sub.add_parser("add", help="añadir proveedor")
+    sub.add_parser("show", help=t("proveedor activo, límites y proveedores"))
+    sub.add_parser("list", help=t("igual que show"))
+    sub.add_parser("presets", help=t("plantillas disponibles"))
+    a = sub.add_parser("add", help=t("añadir proveedor"))
     a.add_argument("id")
     a.add_argument("--preset", choices=sorted(pc.PRESETS))
     a.add_argument("--base-url")
@@ -331,29 +345,29 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--json-mode", action=argparse.BooleanOptionalAction, default=None)
     a.add_argument("--no-key", action="store_true")
     a.add_argument("--from-clipboard", action="store_true",
-                   help="leer la clave del portapapeles (y vaciarlo)")
-    k = sub.add_parser("set-key", help="sustituir la API key")
+                   help=t("leer la clave del portapapeles (y vaciarlo)"))
+    k = sub.add_parser("set-key", help=t("sustituir la API key"))
     k.add_argument("id")
     k.add_argument("--from-clipboard", action="store_true",
-                   help="leer la clave del portapapeles (y vaciarlo)")
-    m = sub.add_parser("models", help="listar modelos disponibles para la clave")
+                   help=t("leer la clave del portapapeles (y vaciarlo)"))
+    m = sub.add_parser("models", help=t("listar modelos disponibles para la clave"))
     m.add_argument("id")
-    s = sub.add_parser("select", help="elegir proveedor y modelo activos")
+    s = sub.add_parser("select", help=t("elegir proveedor y modelo activos"))
     s.add_argument("id")
     s.add_argument("--model")
-    lim = sub.add_parser("limits", help="ajustar límites")
+    lim = sub.add_parser("limits", help=t("ajustar límites"))
     lim.add_argument("--rpm", type=int)
     lim.add_argument("--rpd", type=int)
     lim.add_argument("--max-tokens", type=int)
     lim.add_argument("--timeout", type=int)
     ml = sub.add_parser("model-limits",
-                        help="tiempo de espera y tokens de un modelo (por defecto, el activo)")
-    ml.add_argument("--timeout", type=int, help="segundos de espera por respuesta")
-    ml.add_argument("--max-tokens", type=int, help="tokens máximos por respuesta")
-    ml.add_argument("--reset", action="store_true", help="volver a los límites globales")
+                        help=t("tiempo de espera y tokens de un modelo (por defecto, el activo)"))
+    ml.add_argument("--timeout", type=int, help=t("segundos de espera por respuesta"))
+    ml.add_argument("--max-tokens", type=int, help=t("tokens máximos por respuesta"))
+    ml.add_argument("--reset", action="store_true", help=t("volver a los límites globales"))
     ml.add_argument("--provider", dest="pid")
     ml.add_argument("--model")
-    r = sub.add_parser("remove", help="eliminar proveedor y su clave")
+    r = sub.add_parser("remove", help=t("eliminar proveedor y su clave"))
     r.add_argument("id")
     return ap
 
@@ -362,8 +376,8 @@ def main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
     data = paths.production_data()
     if winsec.appdata_redirection(data.root):
-        print("ERROR: AppData redirigida (terminal de una app empaquetada). "
-              "Use una terminal normal de Windows.")
+        print(t("ERROR: AppData redirigida (terminal de una app empaquetada). "
+                "Use una terminal normal de Windows."))
         return 2
     try:
         cli = ProviderCli(data)
@@ -379,7 +393,7 @@ def main(argv: list[str]) -> int:
             cli.set_key(args.id, from_clipboard=args.from_clipboard)
         elif args.cmd == "models":
             ids = cli.models(args.id)
-            print(f"{len(ids)} modelos disponibles:")
+            print(t("{n} modelos disponibles:", n=len(ids)))
             for mid in ids:
                 print(f"  {mid}")
         elif args.cmd == "select":
@@ -391,10 +405,10 @@ def main(argv: list[str]) -> int:
         elif args.cmd == "remove":
             cli.remove(args.id)
     except CliError as e:
-        print(f"ERROR: {e}")
+        print(t("ERROR: {e}", e=e))
         return 1
     except (KeyboardInterrupt, EOFError):
-        print("\nCancelado.")
+        print("\n" + t("Cancelado."))
         return 1
     return 0
 

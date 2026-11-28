@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFormLayout, QF
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from ai_gateway import providers_config as pc
+from core.i18n import t
 from gui import theme
 from gui.providers_service import ProviderService, ServiceError
 from gui.widgets import label
@@ -33,10 +34,11 @@ def button(text: str, variant: str | None = None) -> QPushButton:
 
 
 def ask(parent, title: str, text: str, yes: str, *, danger: bool = False,
-        no: str = "Cancelar") -> bool:
+        no: str | None = None) -> bool:
     """Confirmación con texto plano (QMessageBox interpreta HTML por defecto)."""
     box = QMessageBox(parent)
     box.setWindowTitle(title)
+    no = no or t("Cancelar")
     box.setTextFormat(Qt.PlainText)
     box.setText(text)
     box.setIcon(QMessageBox.Warning if danger else QMessageBox.Question)
@@ -71,8 +73,8 @@ def node_icon(tokens: dict, active: bool) -> QIcon:
 def key_field() -> QLineEdit:
     f = QLineEdit()
     f.setEchoMode(QLineEdit.Password)
-    f.setPlaceholderText("Pega aquí la clave")
-    f.setAccessibleName("Clave del proveedor")
+    f.setPlaceholderText(t("Pega aquí la clave"))
+    f.setAccessibleName(t("Clave del proveedor"))
     f.setMaxLength(2000)
     return f
 
@@ -101,7 +103,7 @@ class _Dialog(QDialog):
         self.v.addWidget(self.error)
         row = QHBoxLayout()
         row.addStretch(1)
-        cancel = button("Cancelar", "quiet")
+        cancel = button(t("Cancelar"), "quiet")
         cancel.clicked.connect(self.reject)
         ok = button(ok_text)
         ok.setDefault(True)
@@ -119,19 +121,19 @@ class _Dialog(QDialog):
 # ------------------------------------------------------------------ diálogos
 class AddProviderDialog(_Dialog):
     def __init__(self, parent, service: ProviderService):
-        super().__init__(parent, "Añadir proveedor",
-                         "Elige la compañía de IA. Necesitarás la clave (API key) que te "
-                         "da en su web, salvo si la IA funciona en tu propio equipo.")
+        super().__init__(parent, t("Añadir proveedor"),
+                         t("Elige la compañía de IA. Necesitarás la clave (API key) que te "
+                           "da en su web, salvo si la IA funciona en tu propio equipo."))
         self.service = service
         self.result_id: str | None = None
         self.group = QButtonGroup(self)
         presets = service.presets()
         for key, p in presets.items():
-            r = QRadioButton(p["name"])
+            r = QRadioButton(t(p["name"]))
             r.setProperty("preset", key)
             self.group.addButton(r)
             self.v.addWidget(r)
-        other = QRadioButton("Otra compañía compatible con OpenAI")
+        other = QRadioButton(t("Otra compañía compatible con OpenAI"))
         other.setProperty("preset", OTHER)
         self.group.addButton(other)
         self.v.addWidget(other)
@@ -143,23 +145,23 @@ class AddProviderDialog(_Dialog):
         self.url = QLineEdit()
         self.url.setPlaceholderText("https://...")
         self.url.setMaxLength(300)
-        cf.addRow(label("Nombre", "key"), self.name)
-        cf.addRow(label("Dirección de la API", "key"), self.url)
+        cf.addRow(label(t("Nombre"), "key"), self.name)
+        cf.addRow(label(t("Dirección de la API"), "key"), self.url)
         self.custom.hide()
         self.v.addWidget(self.custom)
         self.key_box = QWidget()
         kv = QVBoxLayout(self.key_box)
         kv.setContentsMargins(0, 8, 0, 0)
-        kv.addWidget(label("Clave", "h3"))
+        kv.addWidget(label(t("Clave"), "h3"))
         self.key = key_field()
         kv.addWidget(self.key)
-        self.clear_cb = QCheckBox("Vaciar el portapapeles al guardar")
+        self.clear_cb = QCheckBox(t("Vaciar el portapapeles al guardar"))
         self.clear_cb.setChecked(True)
         kv.addWidget(self.clear_cb)
-        kv.addWidget(label("Se guarda en el Administrador de credenciales de Windows. "
-                           "Automato no la vuelve a mostrar nunca.", "note", wrap=True))
+        kv.addWidget(label(t("Se guarda en el Administrador de credenciales de Windows. "
+                             "Automato no la vuelve a mostrar nunca."), "note", wrap=True))
         self.v.addWidget(self.key_box)
-        self.ok = self.finish("Añadir proveedor")
+        self.ok = self.finish(t("Añadir proveedor"))
         self.ok.clicked.connect(self.accept_add)
         self.group.buttonToggled.connect(self.update_form)
         self.group.buttons()[0].setChecked(True)
@@ -181,7 +183,7 @@ class AddProviderDialog(_Dialog):
         try:
             if c == OTHER:
                 if not self.name.text().strip() or not self.url.text().strip():
-                    raise ServiceError("Escribe el nombre y la dirección de la API.")
+                    raise ServiceError(t("Escribe el nombre y la dirección de la API."))
                 self.result_id = self.service.add_custom(self.name.text(), self.url.text(), key)
             else:
                 self.result_id = self.service.add_preset(c, key)
@@ -196,15 +198,16 @@ class AddProviderDialog(_Dialog):
 
 class KeyDialog(_Dialog):
     def __init__(self, parent, service: ProviderService, pid: str, name: str):
-        super().__init__(parent, "Cambiar clave",
-                         f"La nueva clave sustituye a la que tengas guardada para {name}.")
+        super().__init__(parent, t("Cambiar clave"),
+                         t("La nueva clave sustituye a la que tengas guardada para {name}.",
+                           name=name))
         self.service, self.pid = service, pid
         self.key = key_field()
         self.v.addWidget(self.key)
-        self.clear_cb = QCheckBox("Vaciar el portapapeles al guardar")
+        self.clear_cb = QCheckBox(t("Vaciar el portapapeles al guardar"))
         self.clear_cb.setChecked(True)
         self.v.addWidget(self.clear_cb)
-        ok = self.finish("Guardar clave")
+        ok = self.finish(t("Guardar clave"))
         ok.clicked.connect(self.save)
 
     def save(self):
@@ -228,31 +231,31 @@ class _ModelsLoader(QObject):
 class ModelDialog(_Dialog):
     def __init__(self, parent, service: ProviderService, pid: str, name: str, current: str,
                  tokens: dict):
-        super().__init__(parent, "Elegir modelo",
-                         f"Modelos que {name} ofrece con tu clave. Para redactar correos "
-                         "elige uno de chat.")
+        super().__init__(parent, t("Elegir modelo"),
+                         t("Modelos que {name} ofrece con tu clave. Para redactar correos "
+                           "elige uno de chat.", name=name))
         self.setMinimumSize(520, 520)
         self.service, self.pid, self.tokens = service, pid, tokens
         self.chosen: str | None = None
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Buscar modelo")
-        self.filter.setAccessibleName("Buscar modelo")
+        self.filter.setPlaceholderText(t("Buscar modelo"))
+        self.filter.setAccessibleName(t("Buscar modelo"))
         self.filter.textChanged.connect(self.apply_filter)
         self.v.addWidget(self.filter)
-        self.status = label("Pidiendo la lista al proveedor…", "muted", wrap=True)
+        self.status = label(t("Pidiendo la lista al proveedor…"), "muted", wrap=True)
         self.v.addWidget(self.status)
         self.list = QListWidget()
         self.list.setStyleSheet(theme.LIST_QSS.format(**tokens))
-        self.list.setAccessibleName("Modelos disponibles")
+        self.list.setAccessibleName(t("Modelos disponibles"))
         self.list.itemDoubleClicked.connect(lambda *_: self.use())
         self.v.addWidget(self.list, 1)
         manual = QHBoxLayout()
-        manual.addWidget(label("¿No aparece? Escríbelo:", "muted"))
+        manual.addWidget(label(t("¿No aparece? Escríbelo:"), "muted"))
         self.manual = QLineEdit(current)
         self.manual.setMaxLength(200)
         manual.addWidget(self.manual, 1)
         self.v.addLayout(manual)
-        ok = self.finish("Usar este modelo")
+        ok = self.finish(t("Usar este modelo"))
         ok.clicked.connect(self.use)
         self.list.currentItemChanged.connect(
             lambda it, _p: it is not None and self.manual.setText(it.data(Qt.UserRole)))
@@ -268,11 +271,11 @@ class ModelDialog(_Dialog):
             self.loader.failed.emit(str(e))
 
     def show_models(self, models: list):
-        self.status.setText(f"{len(models)} modelos." if models else
-                            "El proveedor no ha devuelto ningún modelo. Escríbelo abajo.")
+        self.status.setText(t("{n} modelos.", n=len(models)) if models else
+                            t("El proveedor no ha devuelto ningún modelo. Escríbelo abajo."))
         for m in models:
             kind = self.service.non_chat_kind(m)
-            item = QListWidgetItem(m + (f"   (no redacta: {kind})" if kind else ""))
+            item = QListWidgetItem(m + (t("   (no redacta: {kind})", kind=t(kind)) if kind else ""))
             item.setData(Qt.UserRole, m)
             if kind:
                 item.setForeground(QColor(self.tokens["muted"]))
@@ -282,26 +285,27 @@ class ModelDialog(_Dialog):
         self.apply_filter(self.filter.text())
 
     def show_failure(self, message: str):
-        self.status.setText(f"No se pudo obtener la lista: {message} "
-                            "Puedes escribir el modelo abajo.")
+        self.status.setText(t("No se pudo obtener la lista: {message} "
+                              "Puedes escribir el modelo abajo.", message=message))
 
     def apply_filter(self, text: str):
-        t = text.strip().lower()
+        needle = text.strip().lower()
         for i in range(self.list.count()):
             it = self.list.item(i)
-            it.setHidden(bool(t) and t not in it.data(Qt.UserRole).lower())
+            it.setHidden(bool(needle) and needle not in it.data(Qt.UserRole).lower())
 
     def use(self):
         model = self.manual.text().strip()
         if not pc.MODEL_ID.fullmatch(model or ""):
-            self.fail("Elige un modelo de la lista o escribe su nombre exacto.")
+            self.fail(t("Elige un modelo de la lista o escribe su nombre exacto."))
             return
         accept = False
         kind = self.service.non_chat_kind(model)
         if kind:
-            accept = ask(self, "Modelo que no es de chat",
-                         f"Por su nombre, {model} parece un modelo de {kind}. Lo más "
-                         "probable es que no sepa redactar correos.", "Usarlo igualmente")
+            accept = ask(self, t("Modelo que no es de chat"),
+                         t("Por su nombre, {model} parece un modelo de {kind}. Lo más "
+                           "probable es que no sepa redactar correos.",
+                           model=model, kind=t(kind)), t("Usarlo igualmente"))
             if not accept:
                 return
         try:
@@ -325,23 +329,24 @@ def _spin(lo: int, hi: int, value: int, suffix: str = "") -> QSpinBox:
 
 class ModelLimitsDialog(_Dialog):
     def __init__(self, parent, service: ProviderService, view):
-        super().__init__(parent, "Respuestas de este modelo",
-                         "Los modelos que razonan antes de contestar necesitan más tiempo "
-                         "y más tokens. Estos valores solo afectan a " + view.model + ".")
+        super().__init__(parent, t("Respuestas de este modelo"),
+                         t("Los modelos que razonan antes de contestar necesitan más tiempo "
+                           "y más tokens. Estos valores solo afectan a {model}.",
+                           model=view.model))
         self.service, self.view = service, view
-        self.same = QCheckBox("Usar los valores generales")
+        self.same = QCheckBox(t("Usar los valores generales"))
         self.same.setChecked(not view.own)
         self.v.addWidget(self.same)
         form = QFormLayout()
         self.timeout = _spin(*pc.TIMEOUT_RANGE, view.effective["timeout_seconds"], " s")
         self.tokens = _spin(*pc.TOKENS_RANGE, view.effective["max_output_tokens"])
-        form.addRow(label("Tiempo máximo de espera", "key"), self.timeout)
-        form.addRow(label("Tokens máximos por respuesta", "key"), self.tokens)
+        form.addRow(label(t("Tiempo máximo de espera"), "key"), self.timeout)
+        form.addRow(label(t("Tokens máximos por respuesta"), "key"), self.tokens)
         self.v.addLayout(form)
         self.same.toggled.connect(lambda on: (self.timeout.setDisabled(on),
                                               self.tokens.setDisabled(on)))
         self.same.toggled.emit(self.same.isChecked())
-        ok = self.finish("Guardar")
+        ok = self.finish(t("Guardar"))
         ok.clicked.connect(self.save)
 
     def save(self):
@@ -361,21 +366,21 @@ class ModelLimitsDialog(_Dialog):
 
 class LimitsDialog(_Dialog):
     def __init__(self, parent, service: ProviderService, limits: dict):
-        super().__init__(parent, "Límites de uso",
-                         "Frenan el gasto aunque algo falle. Ponlos por debajo de lo que "
-                         "permita tu plan con el proveedor.")
+        super().__init__(parent, t("Límites de uso"),
+                         t("Frenan el gasto aunque algo falle. Ponlos por debajo de lo que "
+                           "permita tu plan con el proveedor."))
         self.service = service
         form = QFormLayout()
         self.rpm = _spin(1, 1000, limits["requests_per_minute"])
         self.rpd = _spin(1, 1_000_000, limits["requests_per_day"])
         self.tokens = _spin(*pc.TOKENS_RANGE, limits["max_output_tokens"])
         self.timeout = _spin(*pc.TIMEOUT_RANGE, limits["timeout_seconds"], " s")
-        form.addRow(label("Peticiones por minuto", "key"), self.rpm)
-        form.addRow(label("Peticiones al día", "key"), self.rpd)
-        form.addRow(label("Tokens máximos por respuesta", "key"), self.tokens)
-        form.addRow(label("Tiempo máximo de espera", "key"), self.timeout)
+        form.addRow(label(t("Peticiones por minuto"), "key"), self.rpm)
+        form.addRow(label(t("Peticiones al día"), "key"), self.rpd)
+        form.addRow(label(t("Tokens máximos por respuesta"), "key"), self.tokens)
+        form.addRow(label(t("Tiempo máximo de espera"), "key"), self.timeout)
         self.v.addLayout(form)
-        ok = self.finish("Guardar límites")
+        ok = self.finish(t("Guardar límites"))
         ok.clicked.connect(self.save)
 
     def save(self):
@@ -399,10 +404,10 @@ class ProvidersPage(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(44, 34, 44, 30)
         v.setSpacing(10)
-        v.addWidget(label("Proveedores de IA", "h1"))
-        lead = label("La compañía de IA que redacta tus borradores. Solo trabaja una a la "
-                     "vez. Al guardar un cambio, Automato se reinicia en unos segundos "
-                     "para usarlo.", "lead", wrap=True)
+        v.addWidget(label(t("Proveedores de IA"), "h1"))
+        lead = label(t("La compañía de IA que redacta tus borradores. Solo trabaja una a la "
+                       "vez. Al guardar un cambio, Automato se reinicia en unos segundos "
+                       "para usarlo."), "lead", wrap=True)
         lead.setMaximumWidth(640)
         v.addWidget(lead)
         self.notice = label("", "info", wrap=True)
@@ -420,10 +425,10 @@ class ProvidersPage(QWidget):
         left = QVBoxLayout()
         self.list = QListWidget()
         self.list.setFixedWidth(250)
-        self.list.setAccessibleName("Tus proveedores")
+        self.list.setAccessibleName(t("Tus proveedores"))
         self.list.currentRowChanged.connect(self.show_detail)
         left.addWidget(self.list, 1)
-        self.add_btn = button("Añadir proveedor", "quiet")
+        self.add_btn = button(t("Añadir proveedor"), "quiet")
         self.add_btn.clicked.connect(self.add_provider)
         left.addWidget(self.add_btn)
         body.addLayout(left)
@@ -438,11 +443,11 @@ class ProvidersPage(QWidget):
         v.addLayout(body, 1)
 
         v.addSpacing(14)
-        v.addWidget(label("Límites de uso", "h3"))
+        v.addWidget(label(t("Límites de uso"), "h3"))
         lim_row = QHBoxLayout()
         self.limits_text = label("", "muted", wrap=True)
         lim_row.addWidget(self.limits_text, 1)
-        self.limits_btn = button("Cambiar límites", "quiet")
+        self.limits_btn = button(t("Cambiar límites"), "quiet")
         self.limits_btn.clicked.connect(self.edit_limits)
         lim_row.addWidget(self.limits_btn)
         v.addLayout(lim_row)
@@ -453,11 +458,11 @@ class ProvidersPage(QWidget):
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 0, 0, 0)
-        t = label("Aún no tienes ningún proveedor. Añade uno para que la IA pueda "
-                  "redactar tus correos.", "lead", wrap=True)
-        t.setMaximumWidth(420)
-        v.addWidget(t)
-        b = button("Añadir proveedor")
+        msg = label(t("Aún no tienes ningún proveedor. Añade uno para que la IA pueda "
+                      "redactar tus correos."), "lead", wrap=True)
+        msg.setMaximumWidth(420)
+        v.addWidget(msg)
+        b = button(t("Añadir proveedor"))
         b.clicked.connect(self.add_provider)
         row = QHBoxLayout()
         row.addWidget(b)
@@ -486,22 +491,22 @@ class ProvidersPage(QWidget):
         self.d_model = label("")
         self.d_model.setWordWrap(True)
         self.d_resp = label("", wrap=True)
-        self.key_btn = button("Cambiar clave", "quiet")
+        self.key_btn = button(t("Cambiar clave"), "quiet")
         self.key_btn.clicked.connect(self.change_key)
-        self.model_btn = button("Elegir modelo", "quiet")
+        self.model_btn = button(t("Elegir modelo"), "quiet")
         self.model_btn.clicked.connect(self.choose_model)
-        self.resp_btn = button("Ajustar", "quiet")
+        self.resp_btn = button(t("Ajustar"), "quiet")
         self.resp_btn.clicked.connect(self.edit_model_limits)
-        form.addRow(label("Dirección", "key"), self.d_url)
-        form.addRow(label("Clave", "key"), self._pair(self.d_key, self.key_btn))
-        form.addRow(label("Modelo", "key"), self._pair(self.d_model, self.model_btn))
-        form.addRow(label("Respuestas", "key"), self._pair(self.d_resp, self.resp_btn))
+        form.addRow(label(t("Dirección"), "key"), self.d_url)
+        form.addRow(label(t("Clave"), "key"), self._pair(self.d_key, self.key_btn))
+        form.addRow(label(t("Modelo"), "key"), self._pair(self.d_model, self.model_btn))
+        form.addRow(label(t("Respuestas"), "key"), self._pair(self.d_resp, self.resp_btn))
         v.addLayout(form)
         v.addSpacing(18)
         row = QHBoxLayout()
-        self.use_btn = button("Usar este proveedor")
+        self.use_btn = button(t("Usar este proveedor"))
         self.use_btn.clicked.connect(self.use_provider)
-        self.remove_btn = button("Eliminar", "danger")
+        self.remove_btn = button(t("Eliminar"), "danger")
         self.remove_btn.clicked.connect(self.remove_provider)
         row.addWidget(self.use_btn)
         row.addStretch(1)
@@ -534,22 +539,23 @@ class ProvidersPage(QWidget):
         try:
             snap = self.service.snapshot()
         except Exception as e:  # noqa: BLE001 - configuración ilegible
-            self.fail(f"No se pudo leer la configuración de proveedores ({e}).")
+            self.fail(t("No se pudo leer la configuración de proveedores ({e}).", e=e))
             return
         self.views = snap["providers"]
         lim = snap["limits"]
         self.limits = lim
+        per_day = f"{lim['requests_per_day']:,}".replace(",", ".")
         self.limits_text.setText(
-            f"Como máximo {lim['requests_per_minute']} peticiones por minuto y "
-            f"{lim['requests_per_day']:,} al día. Hoy llevas {snap['used_today']}."
-            .replace(",", "."))
+            t("Como máximo {per_minute} peticiones por minuto y {per_day} al día. "
+              "Hoy llevas {used}.", per_minute=lim["requests_per_minute"], per_day=per_day,
+              used=snap["used_today"]))
         self.list.blockSignals(True)
         self.list.clear()
         row = 0
         for i, view in enumerate(self.views):
             item = QListWidgetItem(node_icon(self.tokens, view.active), view.name)
             item.setData(Qt.UserRole, view.pid)
-            item.setToolTip("En uso" if view.active else "Sin usar")
+            item.setToolTip(t("En uso") if view.active else t("Sin usar"))
             self.list.addItem(item)
             if view.pid == current:
                 row = i
@@ -570,31 +576,41 @@ class ProvidersPage(QWidget):
         p = self.views[row]
         self.detail.setCurrentIndex(1)
         self.d_name.setText(p.name)
-        self.d_state.setText("En uso: es la IA que redacta tus borradores" if p.active
-                             else "Sin usar")
+        self.d_state.setText(t("En uso: es la IA que redacta tus borradores") if p.active
+                             else t("Sin usar"))
         self.d_state.setProperty("role", "ok" if p.active else "muted")
         self.d_state.style().unpolish(self.d_state)
         self.d_state.style().polish(self.d_state)
         self.d_url.setText(p.base_url)
         if not p.requires_key:
-            self.d_key.setText("No necesita (funciona en tu equipo)")
+            self.d_key.setText(t("No necesita (funciona en tu equipo)"))
             self.key_btn.hide()
         else:
-            self.d_key.setText("Guardada" if p.key_saved else "Falta. Sin clave no puede trabajar.")
-            self.key_btn.setText("Cambiar clave" if p.key_saved else "Guardar clave")
+            self.d_key.setText(t("Guardada") if p.key_saved
+                               else t("Falta. Sin clave no puede trabajar."))
+            self.key_btn.setText(t("Cambiar clave") if p.key_saved else t("Guardar clave"))
             self.key_btn.show()
-        self.d_model.setText(p.model or "Sin elegir")
+        self.d_model.setText(p.model or t("Sin elegir"))
         eff = p.effective
-        self.d_resp.setText(f"Hasta {eff['max_output_tokens']:,} tokens y {eff['timeout_seconds']} s "
-                            f"de espera{' (propios de este modelo)' if p.own else ''}"
-                            .replace(",", "."))
+        tokens_txt = f"{eff['max_output_tokens']:,}".replace(",", ".")
+        if p.own:
+            self.d_resp.setText(t("Hasta {tokens} tokens y {seconds} s de espera "
+                                  "(propios de este modelo)",
+                                  tokens=tokens_txt, seconds=eff["timeout_seconds"]))
+        else:
+            self.d_resp.setText(t("Hasta {tokens} tokens y {seconds} s de espera",
+                                  tokens=tokens_txt, seconds=eff["timeout_seconds"]))
         self.resp_btn.setEnabled(bool(p.model))
         ready = bool(p.model) and p.key_saved
         self.use_btn.setVisible(not p.active)
         self.use_btn.setEnabled(ready)
-        self.use_hint.setText("" if p.active or ready else
-                              "Para usarlo, " + ("guarda su clave y " if not p.key_saved else "")
-                              + "elige un modelo.")
+        if p.active or ready:
+            hint = ""
+        elif not p.key_saved:
+            hint = t("Para usarlo, guarda su clave y elige un modelo.")
+        else:
+            hint = t("Para usarlo, elige un modelo.")
+        self.use_hint.setText(hint)
 
     # ------------------------------------------------------------ mensajes
     def say(self, text: str) -> None:
@@ -616,13 +632,13 @@ class ProvidersPage(QWidget):
     def add_provider(self):
         d = AddProviderDialog(self, self.service)
         if d.exec() == QDialog.Accepted and d.result_id:
-            self._changed("Proveedor añadido. Ahora elige el modelo que redactará.",
+            self._changed(t("Proveedor añadido. Ahora elige el modelo que redactará."),
                           d.result_id)
 
     def change_key(self):
         p = self.current()
         if p and KeyDialog(self, self.service, p.pid, p.name).exec() == QDialog.Accepted:
-            self._changed("Clave guardada.", p.pid)
+            self._changed(t("Clave guardada."), p.pid)
 
     def choose_model(self):
         p = self.current()
@@ -630,16 +646,17 @@ class ProvidersPage(QWidget):
             return
         d = ModelDialog(self, self.service, p.pid, p.name, p.model, self.tokens)
         if d.exec() == QDialog.Accepted and d.chosen:
-            self._changed(f"Ahora {p.name} redacta con {d.chosen}.", p.pid)
+            self._changed(t("Ahora {name} redacta con {model}.", name=p.name, model=d.chosen),
+                          p.pid)
 
     def edit_model_limits(self):
         p = self.current()
         if p and p.model and ModelLimitsDialog(self, self.service, p).exec() == QDialog.Accepted:
-            self._changed("Límites del modelo guardados.", p.pid)
+            self._changed(t("Límites del modelo guardados."), p.pid)
 
     def edit_limits(self):
         if LimitsDialog(self, self.service, self.limits).exec() == QDialog.Accepted:
-            self._changed("Límites de uso guardados.")
+            self._changed(t("Límites de uso guardados."))
 
     def use_provider(self):
         p = self.current()
@@ -650,21 +667,25 @@ class ProvidersPage(QWidget):
         except ServiceError as e:
             self.fail(str(e))
             return
-        self._changed(f"{p.name} es ahora la IA que redacta tus borradores.", p.pid)
+        self._changed(t("{name} es ahora la IA que redacta tus borradores.", name=p.name),
+                      p.pid)
 
     def remove_provider(self):
         p = self.current()
         if not p:
             return
-        extra = " Es la IA en uso: hasta que elijas otra, no se podrán redactar correos." \
-            if p.active else ""
-        if not ask(self, "Eliminar proveedor",
-                   f"Se eliminará {p.name} y su clave guardada. No se puede deshacer.{extra}",
-                   "Eliminar", danger=True):
+        if p.active:
+            text = t("Se eliminará {name} y su clave guardada. No se puede deshacer. "
+                     "Es la IA en uso: hasta que elijas otra, no se podrán redactar correos.",
+                     name=p.name)
+        else:
+            text = t("Se eliminará {name} y su clave guardada. No se puede deshacer.",
+                     name=p.name)
+        if not ask(self, t("Eliminar proveedor"), text, t("Eliminar"), danger=True):
             return
         try:
             self.service.remove(p.pid)
         except ServiceError as e:
             self.fail(str(e))
             return
-        self._changed(f"{p.name} eliminado.")
+        self._changed(t("{name} eliminado.", name=p.name))

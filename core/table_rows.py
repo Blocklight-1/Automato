@@ -18,6 +18,8 @@ import re
 import unicodedata
 from datetime import datetime, timedelta
 
+from core.i18n import N_, t
+from core.i18n import t as tr
 from core.validation import ValidationError, validate_email
 
 ROLES = ("email", "name", "send_at", "request")
@@ -26,28 +28,38 @@ MAX_DAYS_AHEAD = 366   # una hora más lejana suele ser una errata (2062 por 202
 
 ALIASES = {
     "email": {"correo", "email", "e-mail", "mail", "correo electronico", "e mail",
-              "direccion de correo", "direccion", "destinatario"},
-    "name": {"nombre", "name", "contacto", "nombre y apellidos", "cliente"},
+              "direccion de correo", "direccion", "destinatario",
+              "email address", "e mail address", "recipient", "to"},
+    "name": {"nombre", "name", "contacto", "nombre y apellidos", "cliente",
+             "full name", "contact", "customer", "client"},
     "send_at": {"hora", "fecha", "fecha y hora", "fecha/hora", "hora de envio",
-                "fecha de envio", "envio", "send at", "date", "time", "datetime"},
+                "fecha de envio", "envio", "send at", "date", "time", "datetime",
+                "send time", "send date", "send date and time", "date and time",
+                "date time", "date/time", "sending time"},
     "request": {"peticion", "solicitud", "instrucciones", "request", "prompt",
-                "que pedir", "encargo"},
+                "que pedir", "encargo", "ask", "instructions", "task",
+                "what to ask"},
 }
 
 # Textos para el usuario, por código.
 ROW_MESSAGES = {
-    "missing_email": "Falta el correo.",
-    "bad_email": "El correo no es válido.",
-    "idn_not_allowed": "El correo usa un dominio internacional (no se admite).",
-    "missing_send_at": "Falta la fecha y hora de envío.",
-    "missing_time": "Falta la hora de envío (solo hay fecha).",
-    "missing_date": "Falta la fecha de envío (solo hay hora).",
-    "bad_send_at": "La fecha y hora no se entiende. Usa dd/mm/aaaa hh:mm.",
-    "send_at_past": "La fecha y hora de envío ya ha pasado.",
-    "send_at_too_far": f"La fecha de envío está a más de {MAX_DAYS_AHEAD} días.",
-    "missing_request": "Falta la petición para la IA.",
-    "duplicate_email": "Este correo aparece en otra fila.",
+    "missing_email": N_("Falta el correo."),
+    "bad_email": N_("El correo no es válido."),
+    "idn_not_allowed": N_("El correo usa un dominio internacional (no se admite)."),
+    "missing_send_at": N_("Falta la fecha y hora de envío."),
+    "missing_time": N_("Falta la hora de envío (solo hay fecha)."),
+    "missing_date": N_("Falta la fecha de envío (solo hay hora)."),
+    "bad_send_at": N_("La fecha y hora no se entiende. Usa dd/mm/aaaa hh:mm."),
+    "send_at_past": N_("La fecha y hora de envío ya ha pasado."),
+    "send_at_too_far": N_("La fecha de envío está a más de {days} días."),
+    "missing_request": N_("Falta la petición para la IA."),
+    "duplicate_email": N_("Este correo aparece en otra fila."),
 }
+
+
+def row_message(code: str) -> str:
+    """Texto traducido del motivo de una fila (el código debe estar en ROW_MESSAGES)."""
+    return tr(ROW_MESSAGES[code], days=MAX_DAYS_AHEAD)
 
 
 class MappingError(Exception):
@@ -74,14 +86,14 @@ def suggest_mapping(headers: list[str]) -> dict[str, int]:
 
 def validate_mapping(mapping: dict, headers: list[str]) -> dict[str, int]:
     if not isinstance(mapping, dict) or set(mapping) - set(ROLES):
-        raise MappingError("bad_mapping", "La asignación de columnas no es válida.")
+        raise MappingError("bad_mapping", t("La asignación de columnas no es válida."))
     cols = list(mapping.values())
     if any(type(c) is not int or not 0 <= c < len(headers) for c in cols) \
             or len(set(cols)) != len(cols):
-        raise MappingError("bad_mapping", "La asignación de columnas no es válida.")
+        raise MappingError("bad_mapping", t("La asignación de columnas no es válida."))
     for role in REQUIRED_ROLES:
         if role not in mapping:
-            raise MappingError("missing_email_column", "Elige la columna del correo.")
+            raise MappingError("missing_email_column", t("Elige la columna del correo."))
     return dict(mapping)
 
 

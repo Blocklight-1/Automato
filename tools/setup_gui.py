@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core import paths  # noqa: E402
 from core import winsec  # noqa: E402
+from core.i18n import t  # noqa: E402
 from gui import qt_loader  # noqa: E402
 
 ALLOWED_URL_PREFIX = "https://files.pythonhosted.org/packages/"
@@ -108,20 +109,20 @@ def sha256_file(path: Path) -> str:
 def download(wheel: Wheel, dest: Path, opener=urllib.request.urlopen) -> None:
     """Descarga con tamaño máximo exacto y verifica el SHA-256 fijado."""
     if not wheel.url.startswith(ALLOWED_URL_PREFIX):
-        raise InstallError("URL de descarga no permitida")
+        raise InstallError(t("URL de descarga no permitida"))
     sha = hashlib.sha256()
     size = 0
     with opener(wheel.url, timeout=60) as resp, open(dest, "wb") as out:
         final = resp.geturl() if hasattr(resp, "geturl") else wheel.url
         if not final.startswith(ALLOWED_URL_PREFIX):
-            raise InstallError("La descarga fue redirigida fuera de PyPI")
+            raise InstallError(t("La descarga fue redirigida fuera de PyPI"))
         while True:
             chunk = resp.read(1 << 16)
             if not chunk:
                 break
             size += len(chunk)
             if size > wheel.size:
-                raise InstallError(f"{wheel.filename}: mayor de lo esperado; abortado")
+                raise InstallError(t("{file}: mayor de lo esperado; abortado", file=wheel.filename))
             sha.update(chunk)
             out.write(chunk)
     check_file(wheel, dest, size=size, digest=sha.hexdigest())
@@ -132,25 +133,25 @@ def check_file(wheel: Wheel, path: Path, *, size: int | None = None,
     size = path.stat().st_size if size is None else size
     digest = sha256_file(path) if digest is None else digest
     if size != wheel.size:
-        raise InstallError(f"{wheel.filename}: tamaño {size}, se esperaba {wheel.size}")
+        raise InstallError(t("{file}: tamaño {size}, se esperaba {expected}", file=wheel.filename, size=size, expected=wheel.size))
     if digest != wheel.sha256:
-        raise InstallError(f"{wheel.filename}: SHA-256 no coincide ({digest})")
+        raise InstallError(t("{file}: SHA-256 no coincide ({digest})", file=wheel.filename, digest=digest))
 
 
 def _check_member(name: str, info: zipfile.ZipInfo, allowed_top: frozenset[str]) -> PurePosixPath:
     if "\\" in name or ":" in name or "\x00" in name:
-        raise InstallError(f"Nombre no permitido en el paquete: {name!r}")
+        raise InstallError(t("Nombre no permitido en el paquete: {name}", name=repr(name)))
     p = PurePosixPath(name)
     if p.is_absolute() or not p.parts or any(part in ("", ".", "..") for part in p.parts):
-        raise InstallError(f"Ruta sospechosa en el paquete: {name!r}")
+        raise InstallError(t("Ruta sospechosa en el paquete: {name}", name=repr(name)))
     for part in p.parts:
         if part.split(".")[0].lower() in _WIN_RESERVED or part.endswith((" ", ".")):
-            raise InstallError(f"Nombre reservado de Windows en el paquete: {name!r}")
+            raise InstallError(t("Nombre reservado de Windows en el paquete: {name}", name=repr(name)))
     if p.parts[0] not in allowed_top:
-        raise InstallError(f"Carpeta no esperada en el paquete: {p.parts[0]!r}")
+        raise InstallError(t("Carpeta no esperada en el paquete: {name}", name=repr(p.parts[0])))
     mode = info.external_attr >> 16
     if stat.S_ISLNK(mode):
-        raise InstallError(f"Enlace simbólico en el paquete: {name!r}")
+        raise InstallError(t("Enlace simbólico en el paquete: {name}", name=repr(name)))
     return p
 
 
@@ -160,21 +161,21 @@ def safe_extract(zip_path: Path, dest: Path, wheel: Wheel) -> int:
     with zipfile.ZipFile(zip_path) as zf:
         infos = zf.infolist()
         if len(infos) > wheel.max_members:
-            raise InstallError(f"{wheel.filename}: demasiados archivos ({len(infos)})")
+            raise InstallError(t("{file}: demasiados archivos ({n})", file=wheel.filename, n=len(infos)))
         total = sum(i.file_size for i in infos)
         if total > wheel.max_unpacked:
-            raise InstallError(f"{wheel.filename}: demasiado grande descomprimido ({total})")
+            raise InstallError(t("{file}: demasiado grande descomprimido ({n})", file=wheel.filename, n=total))
         seen: set[str] = set()
         plan: list[tuple[zipfile.ZipInfo, Path]] = []
         for info in infos:
             rel = _check_member(info.filename, info, wheel.top_level)
             key = str(rel).lower()  # Windows no distingue mayúsculas
             if key in seen:
-                raise InstallError(f"Nombre repetido en el paquete: {info.filename!r}")
+                raise InstallError(t("Nombre repetido en el paquete: {name}", name=repr(info.filename)))
             seen.add(key)
             target = (dest / Path(*rel.parts)).resolve()
             if not target.is_relative_to(dest_resolved):
-                raise InstallError(f"Ruta fuera del destino: {info.filename!r}")
+                raise InstallError(t("Ruta fuera del destino: {name}", name=repr(info.filename)))
             plan.append((info, target))
         written = 0
         for info, target in plan:
@@ -189,7 +190,7 @@ def safe_extract(zip_path: Path, dest: Path, wheel: Wheel) -> int:
                         break
                     written += len(chunk)
                     if written > wheel.max_unpacked:
-                        raise InstallError(f"{wheel.filename}: excede el tamaño declarado")
+                        raise InstallError(t("{file}: excede el tamaño declarado", file=wheel.filename))
                     out.write(chunk)
     return written
 
@@ -212,7 +213,7 @@ def signature_report(folder: Path) -> list[dict]:
         capture_output=True, text=True, timeout=900,
     )
     if res.returncode != 0:
-        raise InstallError(f"No se pudo consultar las firmas: {res.stderr.strip()}")
+        raise InstallError(t("No se pudo consultar las firmas: {err}", err=res.stderr.strip()))
     data = json.loads(res.stdout or "[]")
     return [data] if isinstance(data, dict) else data
 
@@ -231,11 +232,11 @@ def summarize_signatures(items: list[dict]) -> dict:
 def check_signatures(items: list[dict]) -> None:
     """Aborta si algún ejecutable no está firmado por un firmante admitido."""
     if not items:
-        raise InstallError("No se encontraron ejecutables que verificar")
+        raise InstallError(t("No se encontraron ejecutables que verificar"))
     bad = [it["file"] for it in items if it["status"] != "Valid"
            or not any(f"O={s}," in it["signer"] + "," for s in ALLOWED_SIGNERS)]
     if bad:
-        raise InstallError(f"Firmas no válidas o de otro firmante: {sorted(bad)[:10]}")
+        raise InstallError(t("Firmas no válidas o de otro firmante: {files}", files=sorted(bad)[:10]))
 
 
 _SMOKE = r"""
@@ -260,7 +261,7 @@ def smoke_test(folder: Path) -> dict:
     res = subprocess.run([sys.executable, "-I", "-B", "-c", _SMOKE, str(folder)],
                          capture_output=True, text=True, timeout=120, env=env)
     if res.returncode != 0:
-        raise InstallError(f"La prueba de importación falló: {res.stderr.strip()[-500:]}")
+        raise InstallError(t("La prueba de importación falló: {err}", err=res.stderr.strip()[-500:]))
     return json.loads(res.stdout.strip().splitlines()[-1])
 
 
@@ -283,27 +284,27 @@ def build(staging: Path, downloads: Path, wheels_dir: Path | None = None,
             shutil.copyfile(wheels_dir / wheel.filename, local)
             check_file(wheel, local)
         else:
-            log(f"Descargando {wheel.url}")
+            log(t("Descargando {url}", url=wheel.url))
             download(wheel, local)
-        log(f"  {wheel.filename}: tamaño y SHA-256 correctos")
+        log(t("  {file}: tamaño y SHA-256 correctos", file=wheel.filename))
         n = safe_extract(local, staging, wheel)
-        log(f"  extraído ({n:,} bytes)")
-    log("Verificando firmas Authenticode (puede tardar)...")
+        log(t("  extraído ({n} bytes)", n=f"{n:,}"))
+    log(t("Verificando firmas Authenticode (puede tardar)..."))
     items = signature_report(staging)
     check_signatures(items)
     sigs = summarize_signatures(items)
-    log(f"  {sigs['total']} ejecutables firmados por Qt o Microsoft")
-    log("Comprobando que QtCore, QtGui y QtWidgets se importan...")
+    log(t("  {n} ejecutables firmados por Qt o Microsoft", n=sigs["total"]))
+    log(t("Comprobando que QtCore, QtGui y QtWidgets se importan..."))
     smoke = smoke_test(staging)
     if smoke["pyside6"] != paths.PYSIDE6_VERSION:
-        raise InstallError(f"Versión inesperada: {smoke['pyside6']}")
-    log(f"  PySide6 {smoke['pyside6']}, Qt {smoke['qt']}")
+        raise InstallError(t("Versión inesperada: {version}", version=smoke["pyside6"]))
+    log(t("  PySide6 {pyside}, Qt {qt}", pyside=smoke["pyside6"], qt=smoke["qt"]))
     # Fase 5 (paso 4): la misma comprobación que se hace en cada arranque.
     try:
         n = qt_loader.verify_code(staging)
     except qt_loader.QtUnavailable as exc:
-        raise InstallError(f"Comprobación del código: {exc}") from exc
-    log(f"  {n} archivos de código coinciden con el RECORD fijado")
+        raise InstallError(t("Comprobación del código: {err}", err=exc)) from exc
+    log(t("  {n} archivos de código coinciden con el RECORD fijado", n=n))
     size, files = folder_size(staging)
     return {
         "pyside6_version": paths.PYSIDE6_VERSION,
@@ -316,17 +317,21 @@ def build(staging: Path, downloads: Path, wheels_dir: Path | None = None,
 
 
 def main() -> int:
+    # Esta herramienta ya importa core (solo biblioteca estándar): idioma de Ajustes.
+    from core import i18n
+    i18n.init(paths.production_data().config_dir)
     redirected = winsec.appdata_redirection(paths.APP_HOME)
     if redirected:
-        print(f"ERROR: AppData está redirigida a {redirected} (terminal de una app "
-              "empaquetada). Ejecute este script desde una terminal normal de Windows.")
+        print(t("ERROR: AppData está redirigida a {redirected} (terminal de una app "
+                "empaquetada). Ejecute este script desde una terminal normal de Windows.",
+                redirected=redirected))
         return 2
     target = paths.GUI_LIBS_DIR
     if (target / "automato_manifest.json").exists():
-        print(f"PySide6 ya instalado en {target}")
+        print(t("PySide6 ya instalado en {path}", path=target))
         return 0
     if target.exists():
-        print(f"ERROR: {target} existe pero está incompleto. Bórrelo y repita.")
+        print(t("ERROR: {path} existe pero está incompleto. Bórrelo y repita.", path=target))
         return 1
     paths.APP_HOME.mkdir(parents=True, exist_ok=True)
     winsec.restrict_to_owner(paths.APP_HOME)
@@ -341,12 +346,13 @@ def main() -> int:
                 json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
             shutil.move(str(staging), str(target))
     except InstallError as exc:
-        print(f"ERROR: {exc}\nNo se ha instalado nada.")
+        print(t("ERROR: {err}", err=exc) + "\n" + t("No se ha instalado nada."))
         return 1
     # Igual que en setup_runtime.py: la carpeta temporal trae su propia ACL.
     winsec.reset_acl_tree(target)
     mb = manifest["disk_bytes"] / (1024 * 1024)
-    print(f"PySide6 instalado en {target}: {mb:.1f} MB en {manifest['files']} archivos.")
+    print(t("PySide6 instalado en {path}: {mb} MB en {n} archivos.", path=target,
+            mb=f"{mb:.1f}", n=manifest["files"]))
     return 0
 
 

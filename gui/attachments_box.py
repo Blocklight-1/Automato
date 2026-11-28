@@ -19,60 +19,72 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QPushButton, QVBoxLayout, QWidget)
 
 from core import attachments as att
+from core import i18n
+from core.i18n import N_, t
 from gui.widgets import label
 
-NOTE_NEEDS_GMAIL = "Los adjuntos solo van con la vía Borrador en Gmail (Ajustes)."
-NOTE_AI = "La IA no ve tus adjuntos: se añaden al correo tal cual."
-BUSY_TEXT = "Espera a que terminen de prepararse los adjuntos."
-FALLBACK = "No se pudo adjuntar este archivo. Prueba otra vez."
+NOTE_NEEDS_GMAIL = N_("Los adjuntos solo van con la vía Borrador en Gmail (Ajustes).")
+NOTE_AI = N_("La IA no ve tus adjuntos: se añaden al correo tal cual.")
+BUSY_TEXT = N_("Espera a que terminen de prepararse los adjuntos.")
+FALLBACK = N_("No se pudo adjuntar este archivo. Prueba otra vez.")
 MAX_MB = att.MAX_TOTAL_BYTES // (1024 * 1024)
 
 # Textos para cada código: los de AttachmentError (al elegir el archivo), los que
 # devuelve el Bridge al rechazar un correo con adjuntos y los de la propia interfaz.
 ATTACHMENT_ERRORS = {
-    "type_not_allowed": "Ese tipo de archivo no se admite. Se admiten PDF, JPG, PNG, TXT, CSV, "
-                        "DOCX, XLSX y PPTX, y ZIP si lo activas en Ajustes.",
-    "content_mismatch": "El contenido no coincide con la extensión del archivo (por ejemplo, "
-                        "un programa renombrado como PDF). No se adjunta.",
-    "macros_not_allowed": "El documento de Office contiene macros. No se admite.",
-    "archive_encrypted": "El ZIP tiene contraseña. No se admite.",
-    "archive_blocked_content": "El ZIP contiene programas o scripts que Gmail bloquea.",
-    "archive_nested": "El ZIP contiene otros archivos comprimidos. No se admite.",
-    "archive_too_complex": "El ZIP tiene demasiados archivos o es demasiado complejo.",
-    "file_too_large": f"El archivo supera los {MAX_MB} MB que admite Gmail.",
-    "empty_file": "El archivo está vacío.",
-    "unreadable": "No se pudo leer el archivo. Comprueba que existe y que no está abierto "
-                  "en otro programa.",
-    "bad_name": "El nombre del archivo no es válido. Cámbialo y vuelve a probar.",
-    "attachments_disabled": "Los adjuntos están desactivados. Actívalos en Ajustes.",
+    "type_not_allowed": N_("Ese tipo de archivo no se admite. Se admiten PDF, JPG, PNG, TXT, CSV, "
+                           "DOCX, XLSX y PPTX, y ZIP si lo activas en Ajustes."),
+    "content_mismatch": N_("El contenido no coincide con la extensión del archivo (por ejemplo, "
+                           "un programa renombrado como PDF). No se adjunta."),
+    "macros_not_allowed": N_("El documento de Office contiene macros. No se admite."),
+    "archive_encrypted": N_("El ZIP tiene contraseña. No se admite."),
+    "archive_blocked_content": N_("El ZIP contiene programas o scripts que Gmail bloquea."),
+    "archive_nested": N_("El ZIP contiene otros archivos comprimidos. No se admite."),
+    "archive_too_complex": N_("El ZIP tiene demasiados archivos o es demasiado complejo."),
+    "file_too_large": N_("El archivo supera los {mb} MB que admite Gmail."),
+    "empty_file": N_("El archivo está vacío."),
+    "unreadable": N_("No se pudo leer el archivo. Comprueba que existe y que no está abierto "
+                     "en otro programa."),
+    "bad_name": N_("El nombre del archivo no es válido. Cámbialo y vuelve a probar."),
+    "attachments_disabled": N_("Los adjuntos están desactivados. Actívalos en Ajustes."),
     "attachments_need_gmail": NOTE_NEEDS_GMAIL,
-    "attachments_not_allowed_for_ai": "La IA no puede proponer adjuntos. Por seguridad se ha "
-                                      "descartado la propuesta.",
-    "attachments_too_large": f"Los adjuntos suman más de {MAX_MB} MB.",
-    "duplicate_attachment": "Hay un archivo repetido entre los adjuntos.",
-    "not_normalized": "Algún adjunto tiene un nombre con un formato no admitido. Cámbialo y "
-                      "vuelve a adjuntarlo.",
-    "too_many_items": f"Hay demasiados adjuntos (máximo {att.MAX_FILES}).",
+    "attachments_not_allowed_for_ai": N_("La IA no puede proponer adjuntos. Por seguridad se ha "
+                                         "descartado la propuesta."),
+    "attachments_too_large": N_("Los adjuntos suman más de {mb} MB."),
+    "duplicate_attachment": N_("Hay un archivo repetido entre los adjuntos."),
+    "not_normalized": N_("Algún adjunto tiene un nombre con un formato no admitido. Cámbialo y "
+                         "vuelve a adjuntarlo."),
+    "too_many_items": N_("Hay demasiados adjuntos (máximo {n})."),
     # Solo de la interfaz
-    "too_many_files": f"Ya hay {att.MAX_FILES} adjuntos, el máximo.",
-    "total_too_large": f"Con este archivo pasarías de los {MAX_MB} MB que admite Gmail.",
-    "already_attached": "Ese archivo ya está adjunto.",
+    "too_many_files": N_("Ya hay {n} adjuntos, el máximo."),
+    "total_too_large": N_("Con este archivo pasarías de los {mb} MB que admite Gmail."),
+    "already_attached": N_("Ese archivo ya está adjunto."),
     "attachment_failed": FALLBACK,
-    "attachment_unavailable": "Automato no está listo todavía. Espera un momento y vuelve a "
-                              "probar.",
+    "attachment_unavailable": N_("Automato no está listo todavía. Espera un momento y vuelve a "
+                                 "probar."),
 }
+
+
+def translate(text: str, **extra) -> str:
+    """Traduce un texto de ATTACHMENT_ERRORS (algunos llevan {mb} o {n})."""
+    return t(text, mb=MAX_MB, n=att.MAX_FILES, **extra)
+
+
+def _decimal(x: float) -> str:
+    text = f"{x:.1f}"
+    return text.replace(".", ",") if i18n.language() == "es" else text
 
 
 def human_size(n: int) -> str:
     if n < 1024:
-        return f"{n} bytes"
+        return t("{n} bytes", n=n)
     if n < 1024 * 1024:
-        return f"{n / 1024:.0f} KB"
-    return f"{n / (1024 * 1024):.1f}".replace(".", ",") + " MB"
+        return t("{n} KB", n=f"{n / 1024:.0f}")
+    return t("{n} MB", n=_decimal(n / (1024 * 1024)))
 
 
 def attachment_error(code: str) -> str:
-    return ATTACHMENT_ERRORS.get(str(code), FALLBACK)
+    return translate(ATTACHMENT_ERRORS.get(str(code), FALLBACK))
 
 
 class AttachmentsBox(QWidget):
@@ -92,7 +104,7 @@ class AttachmentsBox(QWidget):
         v.setSpacing(6)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        self.add_btn = QPushButton("Adjuntar archivo…")
+        self.add_btn = QPushButton(t("Adjuntar archivo…"))
         self.add_btn.setProperty("variant", "quiet")
         self.add_btn.setAutoDefault(False)
         self.add_btn.clicked.connect(self.choose)
@@ -136,7 +148,7 @@ class AttachmentsBox(QWidget):
         self.show()
         ok = self._via_ok()
         self.add_btn.setEnabled(ok)
-        self.hint.setText(self.note if ok else NOTE_NEEDS_GMAIL)
+        self.hint.setText((t(self.note) if self.note else "") if ok else t(NOTE_NEEDS_GMAIL))
         self.hint.setVisible(bool(self.hint.text()))
         self._render()
 
@@ -151,7 +163,7 @@ class AttachmentsBox(QWidget):
 
     # ------------------------------------------------------------ elegir
     def _dialog(self) -> list[str]:
-        paths, _ = QFileDialog.getOpenFileNames(self, "Elige los archivos que quieres adjuntar")
+        paths, _ = QFileDialog.getOpenFileNames(self, t("Elige los archivos que quieres adjuntar"))
         return list(paths)
 
     def choose(self) -> None:
@@ -234,18 +246,18 @@ class AttachmentsBox(QWidget):
             name.setMaximumWidth(420)
             r.addWidget(name)
             r.addWidget(label(f"{human_size(a['size'])} · {a['type'].upper()}", "note"))
-            btn = QPushButton("Quitar")
+            btn = QPushButton(t("Quitar"))
             btn.setProperty("variant", "quiet")
             btn.setAutoDefault(False)
-            btn.setAccessibleName("Quitar " + a["name"])
+            btn.setAccessibleName(t("Quitar {name}", name=a["name"]))
             btn.clicked.connect(lambda _=False, s=a["sha256"]: self.remove(s))
             r.addWidget(btn)
             r.addStretch(1)
             self.rows.addLayout(r)
         if self._inflight:
-            self.rows.addWidget(label("Preparando…", "note"))
+            self.rows.addWidget(label(t("Preparando…"), "note"))
         if self.items:
-            self.total.setText(f"{human_size(self._sum())} de {MAX_MB} MB")
+            self.total.setText(t("{size} de {mb} MB", size=human_size(self._sum()), mb=MAX_MB))
         else:
             self.total.setText("")
         self.error.setText("\n".join(self._errors))
