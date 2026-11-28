@@ -146,6 +146,8 @@ class MainWindow(QMainWindow):
                 page = self._build_empty(title, empty)
             self.pages[key] = page
             self.stack.addWidget(page)
+        if self.manual_page is not None and self.batches_page is not None:
+            self.manual_page.set_contacts(self.batches_page.service)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         self.nav.currentRowChanged.connect(self._on_page)
         if self.settings_page is not None:

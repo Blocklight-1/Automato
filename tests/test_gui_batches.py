@@ -346,3 +346,67 @@ class ComposeTests(BatchesPageTests):
         c.mode_ai.setChecked(True)
         self.assertFalse(c.no_request.isHidden())
         self.assertFalse(c.prepare_btn.isEnabled())
+
+
+class AgendaTests(BatchesPageTests):
+    """Paso 7: agenda del correo manual a partir de las tablas guardadas."""
+    test_empty_state = test_import_suggests_columns_and_explains_errors = None
+    test_mapping_rules = test_save_list_and_delete = test_read_error_shown_in_spanish = None
+    test_discard = test_templates = test_template_roundtrip_with_isolated_reader = None
+
+    def setUp(self):
+        super().setUp()
+        table = {"format": "csv", "headers": ["Correo", "Nombre"],
+                 "rows": [["luis@example.com", "Luis"], ["ana@example.com", "Ana‮etnecalpmI"],
+                          ["mal", "X"], ["ANA@example.com", "Ana bis"], ["zoe@example.com", ""]],
+                 "dates": []}
+        self.tid = self.service.save("Agenda", table, {"email": 0, "name": 1})
+
+    def test_contacts_valid_unique_sorted_and_clean(self):
+        contacts, skipped = self.service.contacts(self.tid)
+        self.assertEqual(skipped, 1)
+        self.assertEqual([c["email"] for c in contacts],
+                         ["ana@example.com", "luis@example.com", "zoe@example.com"])
+        self.assertEqual(contacts[0]["name"], "AnaetnecalpmI")        # sin el carácter bidi
+        no_email = self.service.save("Sin correo", {**TABLE}, {})
+        with self.assertRaises(KeyError):
+            self.service.contacts(no_email)
+
+    def test_dialog_search_and_choose(self):
+        from gui.contacts_dialog import ContactsDialog
+        d = ContactsDialog(self.service)
+        self.assertEqual(d.tables.currentText(), "Agenda")
+        self.assertEqual(d.list.count(), 3)
+        self.assertIn("1 filas sin un correo válido", d.note.text())
+        d.search.setText("LUIS")
+        self.assertEqual(d.list.count(), 1)
+        d.use_btn.click()
+        self.assertEqual(d.chosen, "luis@example.com")
+        d.deleteLater()
+
+    def test_dialog_without_tables(self):
+        from gui.contacts_dialog import EMPTY, ContactsDialog
+        self.service.delete(self.tid)
+        d = ContactsDialog(self.service)
+        self.assertEqual(d.note.text(), EMPTY)
+        self.assertFalse(d.use_btn.isEnabled())
+        d.deleteLater()
+
+    def test_manual_page_fills_to_field_only(self):
+        from gui import theme
+        from gui.manual_page import ManualPage
+        page = ManualPage(theme.TOKENS["light"], self.settings)
+        self.assertTrue(page.agenda_btn.isHidden())          # sin servicio, sin agenda
+        page.set_contacts(self.service)
+        self.assertFalse(page.agenda_btn.isHidden())
+
+        class Fake:
+            chosen = "ana@example.com"
+
+            def exec(self):
+                return 1
+        page._agenda_dialog = Fake
+        page.m_subject.setText("Asunto")
+        page.agenda_btn.click()
+        self.assertEqual((page.m_to.text(), page.m_subject.text()), ("ana@example.com", "Asunto"))
+        page.deleteLater()

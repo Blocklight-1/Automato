@@ -73,7 +73,18 @@ class ManualPage(TaskPage):
         self.m_subject.setPlaceholderText("De qué trata")
         self.m_subject.setAccessibleName("Asunto")
         self.m_subject.setMaxLength(MAX_SUBJECT)
-        head.addRow(label("Para", "key"), self.m_to)
+        to_row = QHBoxLayout()
+        to_row.setContentsMargins(0, 0, 0, 0)
+        to_row.addWidget(self.m_to, 1)
+        # Paso 7 (Fase 6): agenda desde las tablas guardadas. La dirección se
+        # escribe en "Para" y pasa por las mismas comprobaciones que si se tecleara.
+        self.agenda_btn = QPushButton("Agenda…")
+        self.agenda_btn.setProperty("variant", "quiet")
+        self.agenda_btn.setToolTip("Elegir el destinatario de una tabla guardada")
+        self.agenda_btn.clicked.connect(self._open_agenda)
+        self.agenda_btn.hide()
+        to_row.addWidget(self.agenda_btn)
+        head.addRow(label("Para", "key"), to_row)
         head.addRow(label("Asunto", "key"), self.m_subject)
         sv.addLayout(head)
         rule = QFrame()
@@ -109,6 +120,25 @@ class ManualPage(TaskPage):
             f.textChanged.connect(self._on_task_changed)
         self.m_body.textChanged.connect(self._on_task_changed)
         return w
+
+    # -- agenda (paso 7) -------------------------------------------------
+    contacts_service = None
+
+    def set_contacts(self, service) -> None:
+        self.contacts_service = service
+        self.agenda_btn.setVisible(service is not None)
+
+    def _agenda_dialog(self):
+        from gui.contacts_dialog import ContactsDialog
+        return ContactsDialog(self.contacts_service, self)
+
+    def _open_agenda(self) -> None:
+        if self.contacts_service is None:
+            return
+        dlg = self._agenda_dialog()
+        if dlg.exec() and dlg.chosen:
+            self.m_to.setText(dlg.chosen)
+            self.m_subject.setFocus()
 
     def refresh_info(self) -> None:
         self.att_box.refresh()

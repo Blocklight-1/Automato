@@ -6,6 +6,7 @@ La auditoría va a la cadena "config", sin contenido: solo ids, tamaños y hashe
 """
 from __future__ import annotations
 
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 
@@ -48,6 +49,31 @@ class TablesService:
 
     def delete(self, table_id: str) -> None:
         self.store.delete(table_id)
+
+    def contacts(self, table_id: str) -> tuple[list[dict], int]:
+        """Agenda (paso 7): contactos con un correo VÁLIDO de una tabla guardada,
+        sin repetir, ordenados por nombre. Devuelve (contactos, filas omitidas).
+        Lanza KeyError si la tabla no tiene columna de correo."""
+        saved = self.store.load(table_id)
+        table, mapping = saved["table"], saved["mapping"]
+        email_col = mapping["email"]
+        name_col = mapping.get("name")
+        rows = table_rows.validate_rows(table, {"email": email_col})
+        out, seen, skipped = [], set(), 0
+        for r in rows:
+            if not r["email"]:
+                skipped += 1
+                continue
+            if r["email"].lower() in seen:
+                continue
+            seen.add(r["email"].lower())
+            name = table["rows"][r["row"]][name_col] if name_col is not None else ""
+            # El archivo es hostil: sin caracteres invisibles ni de dirección del
+            # texto, que harían que un contacto pareciera otro.
+            name = "".join(ch for ch in name if unicodedata.category(ch) not in ("Cc", "Cf"))
+            out.append({"email": r["email"], "name": " ".join(name.split())[:200]})
+        out.sort(key=lambda c: (c["name"].casefold() or "\uffff", c["email"].casefold()))
+        return out, skipped
 
     @staticmethod
     def suggest(table: dict) -> dict:
