@@ -134,6 +134,9 @@ class ConnectorHost:
         self.key = approval_key
         self.used = approvals.UsedApprovals(self.data.connector_dir / "used_approvals.json")
         self.send_log = SendLog(self.data.connector_dir / "send_log.json")
+        # Paso 8: borradores de lotes, si el usuario quiere que cuenten para el
+        # límite diario de la operación (por defecto, no).
+        self.batch_draft_log = SendLog(self.data.connector_dir / "batch_drafts_log.json")
         r = msvcrt.open_osfhandle(args.bridge_read, os.O_RDONLY | os.O_BINARY)
         w = msvcrt.open_osfhandle(args.bridge_write, os.O_WRONLY | os.O_BINARY)
         self.channel = Channel(r, w, max_in=MAX_MSG, max_out=MAX_MSG,
@@ -300,6 +303,10 @@ class ConnectorHost:
                 # no se gasta y puede salir más tarde.
                 sending = policy.sending
                 code = self.send_log.reserve(sending["max_per_hour"], sending["max_per_day"])
+            elif policy.batches["drafts_use_daily_limit"]:
+                limit = policy.max_per_day(body["operation"])
+                code = (self.batch_draft_log.reserve(0, limit) if limit
+                        else "daily_send_limit")
             if not code and not self.used.consume(use_id, batch["expires"]):
                 code = "replay"
         except BaseException:

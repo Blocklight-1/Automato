@@ -60,6 +60,10 @@ GUIDE_STEPS = (
 CLIPBOARD_NOTE = ("El historial del portapapeles de Windows (Win+V) no se puede vaciar "
                   "desde Automato.")
 SAVED = "Guardado. Se aplica en el siguiente correo."
+RESUME_OFF_RESTART = ("La clave ya se ha borrado de este equipo, pero los procesos de "
+                      "Automato la siguen aceptando hasta que se reinicien.\n\n¿Reiniciarlos "
+                      "ahora? (Recomendado.) Los lotes en marcha quedarán en pausa y tendrás que "
+                      "volver a aprobarlos.")
 # Fase 6 (E2): opción con riesgo, como el modo "todo sin aprobación".
 RESUME_WARNING = ("Si lo activas, la clave que firma los lotes se guarda en el Administrador de "
                   "credenciales de Windows para poder reanudarlos al abrir Automato.\n\n"
@@ -502,6 +506,16 @@ class SettingsPage(QWidget):
                      "Encenderlo guarda en este equipo la clave que firma los lotes; se aplica la "
                      "próxima vez que abras Automato.")
         self.b_resume.clicked.connect(self._toggle_resume)
+        self.b_links = QCheckBox("Permitir enlaces dentro de las celdas de una tabla")
+        self._option(self.b_links, "Apagado: si una columna que usa la plantilla trae un enlace, "
+                     "esa fila no se envía. El texto de las celdas viene del archivo, no de ti.")
+        self.b_links.clicked.connect(lambda on: self._save_batches(allow_cell_links=bool(on)))
+        self.b_draftlimit = QCheckBox("Los borradores de un lote cuentan para el límite diario "
+                                      "de borradores")
+        self._option(self.b_draftlimit, "Apagado: un lote es una lista que apruebas tú, y crea "
+                     "todos sus borradores. El tope de 400 envíos al día se aplica siempre.")
+        self.b_draftlimit.clicked.connect(
+            lambda on: self._save_batches(drafts_use_daily_limit=bool(on)))
         self.b_draft.clicked.connect(lambda on: self._save_batches(send_in_draft_mode=bool(on)))
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
@@ -543,6 +557,11 @@ class SettingsPage(QWidget):
             self.reload_batches()
             return
         self._save_batches(resume_without_approval=bool(on))
+        # Revisión del paso 8: el conector recibió la clave al arrancar y la acepta
+        # hasta reiniciar. Se propone reiniciar ya (recomendado) o más tarde.
+        if not on and self._ask(self, "Anular la clave", RESUME_OFF_RESTART,
+                                "Reiniciar ahora", no="Más tarde"):
+            self.links_changed.emit("batch_key")
 
     def reload_batches(self) -> None:
         try:
@@ -550,11 +569,13 @@ class SettingsPage(QWidget):
         except Exception:  # noqa: BLE001 - política ilegible: lo muestra reload_sending
             return
         widgets = (self.b_draft, self.b_resume, self.b_fail, self.b_margin, self.b_keep,
-                   self.b_ai, self.b_limit)
+                   self.b_ai, self.b_limit, self.b_links, self.b_draftlimit)
         for w in widgets:
             w.blockSignals(True)
         self.b_draft.setChecked(b["send_in_draft_mode"])
         self.b_resume.setChecked(b["resume_without_approval"])
+        self.b_links.setChecked(b["allow_cell_links"])
+        self.b_draftlimit.setChecked(b["drafts_use_daily_limit"])
         self.b_fail.setValue(b["pause_after_failures"])
         self.b_margin.setValue(b["start_margin_seconds"])
         self.b_keep.setValue(b["keep_days"])

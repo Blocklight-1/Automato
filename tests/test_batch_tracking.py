@@ -211,6 +211,23 @@ class BatchSettingsPageTests(unittest.TestCase):
         p.b_resume.click()
         self.assertTrue(self.settings.batches()["resume_without_approval"])
         secrets_store.put(self.settings.BATCH_KEY_NAME, b"k" * 32)   # como al arrancar
-        p.b_resume.click()                                           # apagar
+        restarts = []
+        p.links_changed.connect(restarts.append)
+        p.b_resume.click()                                           # apagar y reiniciar
         self.assertFalse(self.settings.batches()["resume_without_approval"])
         self.assertIsNone(secrets_store.get(self.settings.BATCH_KEY_NAME))
+        self.assertEqual(restarts, ["batch_key"])
+        self.answer = True
+        p.b_resume.click()                                           # encender otra vez
+        self.answer = False
+        p.b_resume.click()                                           # apagar, "Más tarde"
+        self.assertEqual(restarts, ["batch_key"])
+
+    def test_review_options(self):
+        p = self.page
+        self.assertFalse(p.b_links.isChecked())
+        self.assertFalse(p.b_draftlimit.isChecked())
+        p.b_links.click()
+        p.b_draftlimit.click()
+        b = self.settings.batches()
+        self.assertEqual((b["allow_cell_links"], b["drafts_use_daily_limit"]), (True, True))

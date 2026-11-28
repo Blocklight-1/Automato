@@ -82,6 +82,9 @@ BATCH_DEFAULTS = {
     "start_margin_seconds": 30,        # E5: margen para cancelar antes del primer envío
     "keep_days": 0,                    # E6: días que se guarda el lote terminado (0 = nada)
     "ai_max_rows": 200,                # F1: filas que la IA redacta como máximo por lote
+    # Revisión de seguridad del paso 8 (usuario, 2026-11-28), ajustables:
+    "allow_cell_links": False,         # un enlace dentro de una celda deja la fila en error
+    "drafts_use_daily_limit": False,   # los borradores de un lote no cuentan para el límite
 }
 
 OPERATIONS: dict[str, OperationSpec] = {
@@ -175,7 +178,8 @@ POLICY_SCHEMA = v.Obj(required={
         "over_limit": v.Str(min_len=4, max_len=4),
         "start_margin_seconds": v.Int(0, 600),
         "keep_days": v.Int(0, 365),
-    }, optional={"ai_max_rows": v.Int(1, 5000)}),
+    }, optional={"ai_max_rows": v.Int(1, 5000), "allow_cell_links": v.Bool(),
+                 "drafts_use_daily_limit": v.Bool()}),
 })
 
 

@@ -60,7 +60,8 @@ class BatchSettingsTests(unittest.TestCase):
         self.assertEqual(policy().batches, {
             "send_in_draft_mode": False, "resume_without_approval": False,
             "pause_after_failures": 3, "over_limit": "wait", "start_margin_seconds": 30,
-            "keep_days": 0, "ai_max_rows": 200})
+            "keep_days": 0, "ai_max_rows": 200, "allow_cell_links": False,
+            "drafts_use_daily_limit": False})
 
     def test_set_batches_validates(self):
         before, after = permissions.set_batches(self.data.policy_file, over_limit="skip",
@@ -125,6 +126,24 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual([r["status"] for r in b["rows"]], ["error", "error", "review", "error"])
         self.assertEqual(b["rows"][3]["errors"], ["recipient_blocked"])
         self.assertTrue(b["rows"][2]["warnings"])
+
+    def test_cell_links_blocked_by_default(self):
+        # Revisión del paso 8: una celda no mete enlaces aunque el usuario permita los suyos.
+        table = {**TABLE, "rows": [["ana@example.com", "https://phish.example/login", ""],
+                                   ["luis@example.com", "www.phish.example", ""],
+                                   ["eva@example.com", "Eva", ""]]}
+        links_on = {"allowed_domains": [], "allow_user_links": True}
+        b = bt.prepare(table, {"email": 0}, "Hola", "Hola {Nombre}", "send",
+                       policy(links=links_on), now=NOW)
+        self.assertEqual([r["errors"] for r in b["rows"]], [["link_in_cell"], ["link_in_cell"], []])
+        pol = policy(links=links_on, batches={**permissions.BATCH_DEFAULTS,
+                                              "allow_cell_links": True})
+        b = bt.prepare(table, {"email": 0}, "Hola", "Hola {Nombre}", "send", pol, now=NOW)
+        self.assertEqual(b["rows"][0]["status"], "ready")
+        # Con el ajuste encendido siguen mandando las reglas de enlaces del usuario.
+        pol = policy(batches={**permissions.BATCH_DEFAULTS, "allow_cell_links": True})
+        b = bt.prepare(table, {"email": 0}, "Hola", "Hola {Nombre}", "send", pol, now=NOW)
+        self.assertEqual(b["rows"][0]["status"], "error")
 
     def test_manifest(self):
         t = time.time()
@@ -311,6 +330,19 @@ class ConnectorBatchTests(unittest.TestCase):
         m2 = [{**m[0], "reviewed": False}]
         self.register(b2, m2)
         self.assertEqual(self.send(b2, 0)["code"], "warnings_need_review")
+
+    def test_drafts_daily_limit_is_optional(self):
+        def drafts(rows):
+            b, m = self.make(out="draft", rows=rows)
+            self.register(b, m)
+            return [self.send(b, r)["code"] for r in rows]
+        self.set_policy(mode="draft")
+        self.assertEqual(drafts((0, 1)), ["recorded", "recorded"])     # por defecto no cuentan
+        data = json.loads(self.data.policy_file.read_text(encoding="utf-8"))
+        data["operations"]["gmail.create_draft"]["max_per_day"] = 1
+        data["batches"]["drafts_use_daily_limit"] = True
+        self.data.policy_file.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(drafts((0, 1)), ["recorded", "daily_send_limit"])
 
     def test_too_early(self):
         b, m = self.make(rows=(1,), not_before=int(time.time()) + 3600)

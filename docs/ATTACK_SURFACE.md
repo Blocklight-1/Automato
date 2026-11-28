@@ -82,3 +82,16 @@ Abren URL o archivos con el programa que tenga asociado Windows. Son el punto m�
 4. `base_url` de los proveedores (2.4).
 5. Adjuntos (3.6) y política (3.1); los archivos de estado (3.3), que deben fallar cerrados.
 6. Las búsquedas de la sección 7 convertidas en pruebas.
+
+## 8. Superficie nueva de la Fase 6 (envíos por lotes · 2026-11-28)
+| Entrada | Quién la controla | Frontera y defensas |
+|---|---|---|
+| Archivo CSV o XLSX | **Hostil**: lo elige el usuario, pero puede venir de cualquiera | Proceso lector **aislado** (`tables/reader_host.py`, AppContainer `Automato.TableReader` sin capacidades; Job de 384 MB, un proceso, 30 s). Límites de tamaño, descompresión, filas, columnas y celdas. XML con expat sin DTD ni entidades. El `.xls` y los archivos cifrados (OLE) se rechazan. Guarda estática de las importaciones de `tables/`. Fuzzing con `table_csv` y `table_xlsx`. |
+| Respuesta del lector | Proceso que pudo ser comprometido | `core/table_reader.validate_table`: esquema cerrado y los mismos límites. Los errores llegan como códigos fijos, sin texto del archivo. |
+| Tablas y lotes en disco | Usuario de Windows | DPAPI con una clave aleatoria por tabla o lote en Credential Manager; **borrado criptográfico**; ACL solo para el usuario y SYSTEM. Nada en claro, ni el nombre. Estado manipulado o dañado → se detecta. |
+| Celdas en el correo (plantilla) | Hostil (archivo) | Misma validación que el conector. El destinatario sale solo de la columna del correo. **Por defecto, una celda con un enlace deja la fila en error** (`allow_cell_links`). Las filas con avisos se aprueban una a una. |
+| Celdas que ve la IA | Hostil (inyección) | La IA solo ve la petición y las columnas elegidas, marcadas como datos y en una línea cada una (`batch_task_text`). **Nunca ve la dirección**: la fija el Bridge, y si la IA propone un destinatario, la fila se rechaza. |
+| Lista firmada del lote | Supervisor (clave en memoria) | `approvals.sign_batch` con contexto propio. El conector verifica la firma, que el contenido coincida byte a byte con su fila, la hora mínima, la repetición (registro persistente), la política actual y los límites, incluido el tope de 400 al día. |
+| Canal de control Supervisor→conector | Supervisor | Lista de mensajes fija (`batch_register`, `batch_send` y `batch_cancel`) y esquemas cerrados. El Bridge **no** puede mandarlos: su canal solo admite `execute`. El conector solo ejecuta en `run` y `handle_batch` (guarda estática). |
+| E2: clave persistente de lotes | Usuario de Windows (I3) | Apagada por defecto. Al encenderla aparece un aviso de riesgo. Al apagarla se borra y se ofrece reiniciar para que el conector la olvide. |
+| Agenda del correo manual | Hostil (nombres del archivo) | Solo direcciones válidas. Los nombres se muestran sin caracteres invisibles ni bidi. La dirección pasa por las comprobaciones de siempre. |

@@ -37,6 +37,7 @@ TEMPLATE_MESSAGES = {
 }
 ROW_MESSAGES = {
     "empty_field": "Una columna que usa la plantilla está vacía en esta fila.",
+    "link_in_cell": "Una celda que usa la plantilla contiene un enlace (Ajustes lo bloquea).",
     "missing_request": "Falta la petición para la IA.",
     "ai_row_limit": "Supera el máximo de filas que la IA redacta por lote (Ajustes).",
     "ai_pending": "La IA aún no ha redactado esta fila.",
@@ -75,8 +76,14 @@ def check_template(template: str, headers: list[str]) -> list[str]:
     return used
 
 
-def render(template: str, headers: list[str], row: list[str]) -> str:
-    """Rellena los huecos. Lanza KeyError("empty_field") si una celda usada está vacía."""
+def render(template: str, headers: list[str], row: list[str],
+           allow_links: bool = False) -> str:
+    """Rellena los huecos. Lanza KeyError("empty_field") si una celda usada está
+    vacía y ValidationError("link_in_cell") si lleva un enlace y no se permiten.
+
+    SEGURIDAD (revisión del paso 8): el correo se valida como escrito por el
+    usuario, pero el texto de las celdas viene del archivo. Por defecto, una
+    celda no puede meter enlaces aunque el usuario permita los suyos."""
     values = {}
     for h, cell in zip(headers, row):
         values.setdefault(_key(h), cell)
@@ -89,6 +96,8 @@ def render(template: str, headers: list[str], row: list[str]) -> str:
         value = values.get(_key(m.group(1)), "").strip()
         if not value:
             raise KeyError("empty_field")
+        if not allow_links and v.find_links(value):
+            raise v.ValidationError("link_in_cell")
         return value
     return _HOLE.sub(repl, template)
 
@@ -108,6 +117,7 @@ def prepare(table: dict, mapping: dict, subject_tpl: str, body_tpl: str, output:
     check_template(subject_tpl, headers)
     check_template(body_tpl, headers)
     operation = OUTPUTS[output]
+    cell_links = policy.batches["allow_cell_links"]
     rows = []
     for checked in validate_rows(table, mapping, now=now):
         i = checked["row"]
@@ -120,11 +130,14 @@ def prepare(table: dict, mapping: dict, subject_tpl: str, body_tpl: str, output:
             continue
         try:
             args = {"to": checked["email"],
-                    "subject": render(subject_tpl, headers, table["rows"][i]),
-                    "body": render(body_tpl, headers, table["rows"][i]),
+                    "subject": render(subject_tpl, headers, table["rows"][i], cell_links),
+                    "body": render(body_tpl, headers, table["rows"][i], cell_links),
                     "origin": "user"}
         except KeyError:
             entry["errors"] = ["empty_field"]
+            continue
+        except v.ValidationError:
+            entry["errors"] = ["link_in_cell"]
             continue
         if attachments:
             args["attachments"] = list(attachments)
