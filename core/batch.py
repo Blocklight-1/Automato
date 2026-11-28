@@ -113,7 +113,8 @@ def prepare(table: dict, mapping: dict, subject_tpl: str, body_tpl: str, output:
         i = checked["row"]
         entry = {"row": i, "status": "error", "errors": list(checked["errors"]),
                  "warnings": list(checked["warnings"]), "send_at": checked["send_at"],
-                 "operation": operation, "args": None, "sha256": None}
+                 "operation": operation, "args": None, "sha256": None,
+                 "to": checked["email"], "source": "template"}
         rows.append(entry)
         if entry["errors"]:
             continue

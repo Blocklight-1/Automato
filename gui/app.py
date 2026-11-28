@@ -64,6 +64,12 @@ def _make_controller():
         undo_done = Signal(str, bool)       # proposal_id, True si se canceló a tiempo
         attachment_staged = Signal(str, str, dict)   # pantalla, ruta, metadatos
         attachment_failed = Signal(str, str, str)    # pantalla, ruta, código
+        # Fase 6 (paso 6b): lotes.
+        batch_prepared = Signal(object)     # lote preparado (sin aprobar)
+        batch_progress = Signal(int, int)   # filas redactadas por la IA, total
+        batch_drafted = Signal(object)      # {"ready", "failed"}
+        batch_approved = Signal(str)        # batch_id
+        batch_failed = Signal(str)          # mensaje para el usuario
 
         def __init__(self, starter=None):
             super().__init__()
@@ -80,6 +86,8 @@ def _make_controller():
             # Envíos aprobados o programados que aún no tienen resultado (cierre).
             self._flight_lock = threading.Lock()
             self._flight: set[str] = set()
+            # Lotes: cerrojo propio (la IA puede tardar minutos en redactar).
+            self._batch_busy = threading.Lock()
 
         def _flight_add(self, pid: str) -> None:
             with self._flight_lock:
@@ -349,6 +357,61 @@ def _make_controller():
             threading.Thread(target=work, daemon=True).start()
             return True
 
+        # -- lotes (Fase 6, paso 6b) --------------------------------------
+        def _batch_run(self, fn) -> None:
+            if not self._batch_busy.acquire(blocking=False):
+                self.batch_failed.emit("Ya hay una operación de lotes en curso.")
+                return
+
+            def work():
+                try:
+                    if self.sup is None:
+                        raise RuntimeError("Automato aún no está en marcha.")
+                    fn(self.sup)
+                except Exception as exc:  # noqa: BLE001 - se muestra al usuario
+                    if not self._closing:
+                        self.batch_failed.emit(str(exc) or exc.__class__.__name__)
+                finally:
+                    self._batch_busy.release()
+            threading.Thread(target=work, daemon=True).start()
+
+        def prepare_batch(self, params: dict) -> None:
+            def go(sup):
+                if params["mode"] == "ai":
+                    prepared = sup.prepare_ai_batch(
+                        params["table"], params["mapping"], params["output"],
+                        context_cols=params.get("context_cols"), footer=params.get("footer", ""))
+                else:
+                    prepared = sup.prepare_batch(params["table"], params["mapping"],
+                                                 params["subject"], params["body"],
+                                                 params["output"])
+                self.batch_prepared.emit(prepared)
+            self._batch_run(go)
+
+        def draft_batch(self, prepared: dict, rows=None) -> None:
+            def go(sup):
+                done = sup.draft_ai_rows(prepared, rows,
+                                         progress=lambda n, t: self.batch_progress.emit(n, t))
+                self.batch_drafted.emit(done)
+            self._batch_run(go)
+
+        def stop_drafting(self) -> None:
+            sup = self.sup
+            if sup is not None:
+                sup.cancel_ai_drafting()
+
+        def edit_batch_row(self, prepared: dict, row: int, subject: str, body: str) -> None:
+            """Rápido y sin procesos: se valida en el hilo de la ventana."""
+            if self.sup is None:
+                raise RuntimeError("Automato aún no está en marcha.")
+            self.sup.edit_batch_row(prepared, row, subject, body)
+
+        def approve_batch(self, prepared: dict, include: set, reviewed: set) -> None:
+            def go(sup):
+                runner = sup.approve_batch(prepared, set(include), set(reviewed))
+                self.batch_approved.emit(runner.batch_id)
+            self._batch_run(go)
+
         def gmail_status(self) -> None:
             sup = self.sup
             if sup is None:
@@ -535,6 +598,20 @@ def build(argv: list[str], starter=None, provider_service=None):
         ctl.manual_done.connect(mp.on_task_done)
         ctl.approval_done.connect(mp.on_approval_done)
         ctl.undo_done.connect(mp.on_undo_done)
+    if win.batches_page is not None:
+        bp = win.batches_page
+        bp.gmail_status_requested.connect(ctl.gmail_status)
+        ctl.gmail_state.connect(bp.on_gmail_state)
+        bp.prepare_requested.connect(ctl.prepare_batch)
+        bp.draft_requested.connect(ctl.draft_batch)
+        bp.stop_requested.connect(ctl.stop_drafting)
+        bp.approve_requested.connect(ctl.approve_batch)
+        bp.edit_row = ctl.edit_batch_row
+        ctl.batch_prepared.connect(bp.on_prepared)
+        ctl.batch_progress.connect(bp.on_progress)
+        ctl.batch_drafted.connect(bp.on_drafted)
+        ctl.batch_approved.connect(bp.on_approved)
+        ctl.batch_failed.connect(bp.on_failed)
     win.set_close_hooks(ctl.scheduled, ctl.cancel_scheduled, ctl.in_flight)
     watchdog = QTimer(win)
     watchdog.setInterval(2000)

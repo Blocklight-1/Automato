@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from core.table_reader import TableReadError
+from gui.batch_compose import ComposePanel
 from core.table_store import TableStoreError
 from gui import theme
 from gui.settings_page import _Scroll
@@ -74,7 +75,15 @@ class _Signals(QObject):
 
 
 class BatchesPage(QWidget):
-    def __init__(self, service, tokens: dict, ask=None, ask_open=None, ask_save=None):
+    # Paso 6b: la app conecta estas señales con el controlador (hilos propios).
+    gmail_status_requested = Signal()
+    prepare_requested = Signal(dict)
+    draft_requested = Signal(object, object)
+    stop_requested = Signal()
+    approve_requested = Signal(object, object, object)
+
+    def __init__(self, service, tokens: dict, ask=None, ask_open=None, ask_save=None,
+                 compose_ask=None, compose_info=None):
         super().__init__()
         self.service = service
         self._ask = ask or self._ask_dialog                 # las pruebas los sustituyen
@@ -106,6 +115,13 @@ class BatchesPage(QWidget):
         self.error.hide()
         self.v.addWidget(self.error)
         self._build_tables()
+        self.compose = ComposePanel(service.settings, ask=compose_ask, info=compose_info)
+        self.compose.prepare_requested.connect(self.prepare_requested.emit)
+        self.compose.draft_requested.connect(self.draft_requested.emit)
+        self.compose.stop_requested.connect(self.stop_requested.emit)
+        self.compose.approve_requested.connect(self.approve_requested.emit)
+        self.compose.closed.connect(self._sync_buttons)
+        self.v.addWidget(self.compose)
         self._build_import()
         self._build_templates()
         self.v.addStretch(1)
@@ -127,6 +143,9 @@ class BatchesPage(QWidget):
         self.list.setMinimumHeight(150)
         self.v.addWidget(self.list)
         row = QHBoxLayout()
+        self.use_btn = QPushButton("Preparar un envío con esta tabla")
+        self.use_btn.clicked.connect(self._use)
+        row.addWidget(self.use_btn)
         row.addStretch(1)
         self.delete_btn = QPushButton("Borrar tabla")
         self.delete_btn.setProperty("variant", "danger")
@@ -247,7 +266,10 @@ class BatchesPage(QWidget):
         self._sync_buttons()
 
     def _sync_buttons(self) -> None:
-        self.delete_btn.setEnabled(bool(self.list.selectedItems()))
+        items = self.list.selectedItems()
+        damaged = bool(items) and items[0].data(Qt.UserRole)["damaged"]
+        self.use_btn.setEnabled(bool(items) and not damaged and self.compose.isHidden())
+        self.delete_btn.setEnabled(bool(items))
         self.delete_btn.setVisible(self.list.isVisibleTo(self) or not self.list.isHidden())
         ok = (self._table is not None and bool(self.name.text().strip())
               and self._mapping().get("email") is not None)
@@ -362,6 +384,54 @@ class BatchesPage(QWidget):
         self.sheet.hide()
         self.preview.clear()
         self._sync_buttons()
+
+    # ------------------------------------------------------------ preparar (6b)
+    def _use(self) -> None:
+        items = self.list.selectedItems()
+        if not items:
+            return
+        meta = items[0].data(Qt.UserRole)
+        try:
+            saved = self.service.store.load(meta["id"])
+        except TableStoreError as e:
+            self._show(error=str(e))
+            return
+        if "email" not in saved["mapping"]:
+            self._show(error="Esta tabla no tiene asignada la columna del correo. Vuelve a "
+                             "importarla.")
+            return
+        self._show()
+        self.compose.start(meta, saved["table"], saved["mapping"])
+        self._sync_buttons()
+        self.gmail_status_requested.emit()
+
+    def on_gmail_state(self, state: dict) -> None:
+        self.compose.set_gmail(state.get("state") == "connected")
+
+    def on_prepared(self, prepared) -> None:
+        self.compose.on_prepared(prepared)
+
+    def on_progress(self, n: int, total: int) -> None:
+        self.compose.on_progress(n, total)
+
+    def on_drafted(self, done) -> None:
+        self.compose.on_drafted(done)
+
+    def on_failed(self, text: str) -> None:
+        self.compose.on_failed(text)
+
+    def on_approved(self, batch_id: str) -> None:
+        self.compose.on_approved(batch_id)
+        self._show(text="Lote aprobado. Los correos saldrán según lo previsto; puedes "
+                        "pausarlo o cancelarlo mientras tanto.")
+
+    @property
+    def edit_row(self):
+        return self.compose.edit_row
+
+    @edit_row.setter
+    def edit_row(self, fn) -> None:
+        self.compose.edit_row = fn
 
     # ------------------------------------------------------------ borrar y plantillas
     def _delete(self) -> None:

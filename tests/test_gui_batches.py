@@ -190,3 +190,159 @@ class BatchesPageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ComposeTests(BatchesPageTests):
+    """Paso 6b: preparar, revisar y aprobar (controlador simulado)."""
+    test_empty_state = test_import_suggests_columns_and_explains_errors = None
+    test_mapping_rules = test_save_list_and_delete = test_read_error_shown_in_spanish = None
+    test_discard = test_templates = test_template_roundtrip_with_isolated_reader = None
+
+    def setUp(self):
+        super().setUp()
+        p = self.page
+        self.infos, self.emitted = [], {}
+        p.compose._info = self.infos.append
+        p.compose._ask = lambda t: self.asked.append(t) or self.answer
+        for name in ("prepare_requested", "draft_requested", "approve_requested"):
+            getattr(p, name).connect(lambda *a, name=name: self.emitted.setdefault(name, []).append(a))
+        from core import batch as bt
+        self.bt = bt
+        p.edit_row = lambda prep, row, s, b: bt.edit_row(prep, row, s, b, self.policy())
+        self.table = {"format": "csv", "headers": ["Correo", "Nombre", "Petición"],
+                      "rows": [["ana@example.com", "Ana", "Saluda"],
+                               ["eva@example.com", "[TU NOMBRE]", "Saluda"],
+                               ["mal", "X", "Saluda"]], "dates": []}
+        self.service.save("Clientes", self.table, {"email": 0, "name": 1, "request": 2})
+        p.refresh()
+        p.list.setCurrentRow(0)
+
+    def policy(self):
+        return permissions.load_policy(self.data.policy_file)
+
+    def open_compose(self, gmail=True):
+        p = self.page
+        p.use_btn.click()
+        p.on_gmail_state({"state": "connected" if gmail else "disconnected"})
+        return p.compose
+
+    def prepared_template(self, output="draft"):
+        return self.bt.prepare(self.table, {"email": 0, "name": 1}, "Hola {Nombre}",
+                               "Hola {Nombre}, saludos.", output, self.policy())
+
+    def test_needs_gmail_and_send_follows_settings(self):
+        c = self.open_compose(gmail=False)
+        self.assertFalse(c.isHidden())
+        self.assertFalse(c.gmail_note.isHidden())
+        self.assertFalse(c.prepare_btn.isEnabled())
+        self.assertFalse(self.page.use_btn.isEnabled())       # ya hay uno abierto
+        self.page.on_gmail_state({"state": "connected"})
+        self.assertTrue(c.prepare_btn.isEnabled())
+        self.assertFalse(c.out_send.isEnabled())               # E1: modo solo borradores
+        self.assertFalse(c.send_off.isHidden())
+        permissions.set_sending(self.data.policy_file, mode="approve_send")
+        c._sync_compose()
+        self.assertTrue(c.out_send.isEnabled())
+
+    def test_template_errors_and_prepare(self):
+        c = self.open_compose()
+        c.subject.setText("Hola {Apellido}")
+        c.body.setPlainText("x")
+        c.prepare_btn.click()
+        self.assertIn("Apellido", self.infos[-1])
+        self.assertNotIn("prepare_requested", self.emitted)
+        c.subject.setText("Hola {Nombre}")
+        c.prepare_btn.click()
+        [(params,)] = self.emitted["prepare_requested"]
+        self.assertEqual((params["mode"], params["output"], params["subject"]),
+                         ("template", "draft", "Hola {Nombre}"))
+
+    def test_review_include_reviewed_edit_and_approve(self):
+        from PySide6.QtCore import Qt
+        c = self.open_compose()
+        prep = self.prepared_template()
+        c.on_prepared(prep)
+        self.assertTrue(c.review.isVisibleTo(c))
+        self.assertEqual(c.summary.text(), "1 listos, 1 para revisar, 1 con errores")
+        self.assertEqual(c.included(), {0})
+        self.assertEqual(c.approve_btn.text(), "Aprobar y crear 1 correo")
+        # Error: ni siquiera se puede marcar.
+        self.assertFalse(c.grid.item(2, 0).flags() & Qt.ItemIsUserCheckable)
+        # Para revisar: marcarla directamente no basta.
+        c.grid.item(1, 0).setCheckState(Qt.Checked)
+        self.assertEqual(c.included(), {0})
+        self.assertIn("léela", c.error.text())
+        c.grid.selectRow(1)
+        self.assertFalse(c.d_reviewed.isHidden())
+        c.d_reviewed.setChecked(True)
+        self.assertEqual(c.included(), {0, 1})
+        # Editar la fila 0 (F4).
+        c.grid.selectRow(0)
+        c.edit_btn.click()
+        c.d_body.setPlainText("Texto mío")
+        c.edit_btn.click()
+        self.assertEqual(prep["rows"][0]["args"]["origin"], "user")
+        self.assertEqual(prep["rows"][0]["args"]["body"], "Texto mío")
+        # Aprobar: primero el aviso legal (solo la primera vez) y la confirmación.
+        self.answer = False
+        c.approve_btn.click()
+        self.assertTrue(self.infos[-1].startswith("Antes de tu primer envío"))
+        self.assertNotIn("approve_requested", self.emitted)
+        n_infos = len(self.infos)
+        self.answer = True
+        c.approve_btn.click()
+        self.assertEqual(len(self.infos), n_infos)        # el aviso ya no sale
+        self.assertIn("¿Aprobar 2 correos?", self.asked[-1])
+        [(batch, include, reviewed)] = self.emitted["approve_requested"]
+        self.assertEqual((include, reviewed), ({0, 1}, {1}))
+        self.page.on_approved(batch["batch_id"])
+        self.assertTrue(c.isHidden())
+        self.assertIn("Lote aprobado", self.page.notice.text())
+
+    def test_edit_that_adds_link_becomes_error(self):
+        c = self.open_compose()
+        prep = self.prepared_template()
+        c.on_prepared(prep)
+        c.grid.selectRow(0)
+        c.edit_btn.click()
+        c.d_body.setPlainText("Entra en https://evil.com")
+        c.edit_btn.click()
+        self.assertEqual(prep["rows"][0]["status"], "error")
+        self.assertEqual(c.included(), set())
+        self.assertFalse(c.approve_btn.isEnabled())
+
+    def test_ai_mode_drafts_and_retries(self):
+        c = self.open_compose()
+        c.mode_ai.setChecked(True)
+        self.assertTrue(c.no_request.isHidden())
+        names = [cb.text() for _, cb in c.context_checks]
+        self.assertEqual(names, ["Darle a la IA la columna «Nombre»"])
+        c.prepare_btn.click()
+        [(params,)] = self.emitted["prepare_requested"]
+        self.assertEqual((params["mode"], params["context_cols"]), ("ai", [1]))
+        prep = self.bt.prepare_ai(self.table, {"email": 0, "name": 1, "request": 2}, "draft",
+                                  self.policy(), context_cols=[1])
+        c.on_prepared(prep)
+        self.assertEqual(len(self.emitted["draft_requested"]), 1)   # empieza sola
+        self.assertFalse(c.approve_btn.isEnabled())
+        c.on_progress(1, 2)
+        self.assertEqual(c.progress.text(), "Redactando 1 de 2…")
+        self.bt.apply_ai_draft(prep, 0, {"to": "ana@example.com", "subject": "S", "body": "B"},
+                               self.policy())
+        self.bt.apply_ai_failure(prep, 1, "timeout")
+        c.on_drafted({"ready": 1, "failed": 1})
+        self.assertFalse(c.retry_btn.isHidden())
+        self.assertTrue(c.approve_btn.isEnabled())
+        c.retry_btn.click()
+        self.assertEqual(self.emitted["draft_requested"][-1][1], {1})
+
+    def test_no_request_column_blocks_ai(self):
+        self.service.save("Sin petición", self.table, {"email": 0})
+        self.page.refresh()
+        names = [self.page.list.item(i).text().splitlines()[0]
+                 for i in range(self.page.list.count())]
+        self.page.list.setCurrentRow(names.index("Sin petición"))
+        c = self.open_compose()
+        c.mode_ai.setChecked(True)
+        self.assertFalse(c.no_request.isHidden())
+        self.assertFalse(c.prepare_btn.isEnabled())

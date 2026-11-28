@@ -36,7 +36,8 @@ PROFILE_ERRORS = {
 
 DELIVERIES = ("gmail_web", "outlook_web", "mailto", "gmail_draft")
 DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}")
-DEFAULTS = {"delivery": DEFAULT_DELIVERY, "show_advanced": False, "terms_version": ""}
+DEFAULTS = {"delivery": DEFAULT_DELIVERY, "show_advanced": False, "terms_version": "",
+            "lssi_notice_seen": False}
 
 
 class SettingsError(Exception):
@@ -64,6 +65,8 @@ class Settings:
                 out["delivery"] = raw["delivery"]
             if isinstance(raw.get("show_advanced"), bool):
                 out["show_advanced"] = raw["show_advanced"]
+            if isinstance(raw.get("lssi_notice_seen"), bool):
+                out["lssi_notice_seen"] = raw["lssi_notice_seen"]
             tv = raw.get("terms_version")
             if isinstance(tv, str) and len(tv) <= 32:
                 out["terms_version"] = tv
@@ -75,6 +78,8 @@ class Settings:
             if k == "delivery" and val not in DELIVERIES:
                 raise SettingsError("Opción no válida.")
             if k == "show_advanced" and not isinstance(val, bool):
+                raise SettingsError("Opción no válida.")
+            if k == "lssi_notice_seen" and not isinstance(val, bool):
                 raise SettingsError("Opción no válida.")
             if k == "terms_version" and not (isinstance(val, str) and len(val) <= 32):
                 raise SettingsError("Opción no válida.")
