@@ -135,6 +135,28 @@ class StaticGuardTests(unittest.TestCase):
                if isinstance(node, ast.Call) for kw in node.keywords if kw.arg in test_only]
         self.assertEqual(bad, [], "atajo de prueba activado en producción")
 
+    def test_only_two_execution_paths(self):
+        # Fase 6 (paso 4b): el conector ejecuta en DOS sitios, ambos revisados:
+        # run() (propuestas del Bridge, firma por propuesta) y handle_batch()
+        # (filas de un lote, lista firmada). Ninguno más, en ningún archivo.
+        found = []
+        for rel, tree in self.files.items():
+            for fn in ast.walk(tree):
+                if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for node in ast.walk(fn):
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                            and node.func.attr == "execute" \
+                            and isinstance(node.func.value, ast.Attribute) \
+                            and node.func.value.attr == "backend":
+                        found.append(f"{rel}:{fn.name}")
+        self.assertEqual(sorted(found), ["connectors/host.py:handle_batch",
+                                         "connectors/host.py:run"])
+        from connectors import host
+        self.assertEqual(host.CONTROL_IN, frozenset({
+            "init", "gmail_connect", "gmail_cancel", "gmail_disconnect", "gmail_status",
+            "batch_register", "batch_send", "batch_cancel"}))
+
     def test_table_reader_is_confined(self):
         # Fase 6 (paso 2): tables/ lee archivos HOSTILES dentro del AppContainer
         # del lector. Solo puede usar esta lista: nada de red, procesos, core/,

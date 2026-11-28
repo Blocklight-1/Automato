@@ -491,6 +491,9 @@ class SupervisorToConnectorTests(ConnectorBatchTests):
         sup._approval_key = self.key
         sup.audit = FakeAudit()
         sup.conn_ctl = FakeControl()
+        from core.batch_store import BatchStore
+        sup.batch_store = BatchStore(self.data, key_prefix=f"test-{uuid.uuid4().hex[:12]}/b")
+        self.addCleanup(lambda: [sup.batch_store.erase(i) for i in sup.batch_store.ids()])
         b = sup.prepare_batch(TABLE, {"email": 0}, "Hola {Nombre}", "Hola", "send")
         runner = sup.approve_batch(b, include={0, 1, 2, 3}, reviewed=set())
         t, body = sup.conn_ctl.sent[-1]

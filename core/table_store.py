@@ -85,6 +85,14 @@ def _dpapi(data: bytes, entropy: bytes, protect: bool) -> bytes:
         kernel32.LocalFree(ctypes.cast(out.pbData, ctypes.c_void_p))
 
 
+def dpapi_protect(data: bytes, key: bytes) -> bytes:
+    return _dpapi(data, key, protect=True)
+
+
+def dpapi_unprotect(data: bytes, key: bytes) -> bytes:
+    return _dpapi(data, key, protect=False)
+
+
 def clean_name(name: str) -> str:
     if not isinstance(name, str):
         raise TableStoreError("bad_name", "El nombre no es válido.")

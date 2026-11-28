@@ -30,6 +30,7 @@ from core import approvals, paths, permissions, winsec
 from core import attachments as att
 from core import batch as batches
 from core.batch_runner import BatchRunner
+from core.batch_store import BatchStore
 from core.audit_log import KEY_NAME, AuditLog
 from core.redaction import REGISTRY
 
@@ -98,6 +99,8 @@ class Supervisor:
         self._staged: dict[str, float] = {}
         # Fase 6: lotes aprobados en marcha (solo con Automato abierto).
         self.batch_runners: dict[str, BatchRunner] = {}
+        self.batch_store = BatchStore(data)
+        self._batch_key: bytes | None = None
 
     # ------------------------------------------------------------ preparación
     def prepare(self) -> None:
@@ -195,7 +198,11 @@ class Supervisor:
                                     allowed_in=CONNECTOR_OUT_TYPES)
             self.connector.stdout.close()
             self.connector.stdin.close()
-            self.conn_ctl.send("init", {"approval_key": self._approval_key.hex()})
+            init = {"approval_key": self._approval_key.hex()}
+            self._batch_key = self._load_batch_key()
+            if self._batch_key:
+                init["batch_key"] = self._batch_key.hex()
+            self.conn_ctl.send("init", init)
             threading.Thread(target=self._read_connector, daemon=True).start()
 
             self.bridge = self._spawn(
@@ -220,6 +227,7 @@ class Supervisor:
         threading.Thread(target=self._read_control, daemon=True).start()
         self.wait_for("ready", timeout=timeout)
         self.control.send("start", {})
+        self.restore_batches()
 
     def _read_control(self) -> None:
         while True:
@@ -565,6 +573,92 @@ class Supervisor:
                          ready=ready)
         return prepared
 
+    BATCH_KEY_NAME = "batch-signing-key"
+
+    def _load_batch_key(self) -> bytes | None:
+        """E2: con "reanudar sin aprobar", una clave persistente (Credential
+        Manager) firma también los lotes, para registrarlos de nuevo al reabrir.
+        Sin esa opción, la clave se borra: las firmas guardadas dejan de valer."""
+        from core import secrets_store
+        try:
+            on = permissions.load_policy(self.data.policy_file).batches[
+                "resume_without_approval"]
+        except Exception:  # noqa: BLE001 - política ilegible: lo más estricto
+            on = False
+        if not on:
+            secrets_store.delete(self.BATCH_KEY_NAME)
+            return None
+        key = secrets_store.get_or_create(self.BATCH_KEY_NAME)
+        REGISTRY.register(key)
+        return key
+
+    def _save_batch(self, runner: BatchRunner) -> None:
+        state = runner.persist()
+        finished = state["state"] in ("done", "cancelled", "refused")
+        keep = permissions.load_policy(self.data.policy_file).batches["keep_days"]
+        if finished and keep == 0:
+            # E6: el contenido de un lote terminado se borra (borrado criptográfico);
+            # en la auditoría queda el resumen sin datos personales (batch_done).
+            self.batch_store.erase(runner.batch_id)
+            self.audit.write("batch_erased", batch_id=runner.batch_id)
+            return
+        self.batch_store.save_state(runner.batch_id, state)
+
+    def _new_runner(self, prepared: dict, rows: list[dict], settings: dict,
+                    saved: dict | None = None) -> BatchRunner:
+        runner = BatchRunner(prepared, rows, self.conn_ctl.send, self.audit, settings,
+                             on_change=self._save_batch, saved=saved)
+        self.batch_runners[prepared["batch_id"]] = runner
+        return runner
+
+    def restore_batches(self) -> None:
+        """Al abrir: borra los lotes terminados caducados (E6) y carga los que
+        quedaron a medias, en pausa. Con E2 activo y su firma persistente, se
+        registran de nuevo solos; si no, esperan a que el usuario los apruebe."""
+        settings = permissions.load_policy(self.data.policy_file).batches
+        for bid in self.batch_store.purge_finished(settings["keep_days"]):
+            self.audit.write("batch_erased", batch_id=bid)
+        for bid in self.batch_store.ids():
+            try:
+                data, state = self.batch_store.load(bid)
+                runner = self._new_runner(data["prepared"], data["manifest"], settings,
+                                          saved=state)
+            except Exception as e:  # noqa: BLE001 - un lote dañado no impide arrancar
+                self.audit.write("batch_restore_failed", batch_id=bid, error=type(e).__name__)
+                continue
+            self.audit.write("batch_restored", batch_id=bid, state=runner.state)
+            token = data.get("persistent_token")
+            if runner.state == "needs_approval" and self._batch_key and isinstance(token, str):
+                runner.reregister()
+                self.audit.write("batch_resumed_without_approval", batch_id=bid)
+                self.conn_ctl.send("batch_register", {
+                    "batch_id": bid, "expires": data["expires"], "token": token,
+                    "rows": data["manifest"]})
+
+    def reapprove_batch(self, batch_id: str) -> BatchRunner:
+        """Aprobación HUMANA de lo que quedó pendiente al cerrar (E2 por defecto).
+        Se firma una lista nueva solo con esas filas; las que ya salieron no
+        pueden repetirse (el conector guarda en disco las filas ejecutadas)."""
+        runner = self.batch_runners.get(batch_id)
+        if runner is None or runner.state != "needs_approval":
+            raise SupervisorError("no hay un lote pendiente de aprobar")
+        margin = permissions.load_policy(self.data.policy_file).batches["start_margin_seconds"]
+        first = int(time.time()) + margin
+        rows = [{**m, "not_before": max(m["not_before"], first)}
+                for m in runner.pending_manifest()]
+        if not rows:
+            raise SupervisorError("no quedan filas pendientes")
+        for m in rows:
+            runner.rows[m["row"]]["not_before"] = m["not_before"]
+        expires = batches.approval_expiry(rows)
+        token = approvals.sign_batch(self._approval_key, batch_id,
+                                     approvals.manifest_hash(rows), expires)
+        runner.reregister()
+        self.audit.write("user_reapproved_batch", batch_id=batch_id, rows=len(rows))
+        self.conn_ctl.send("batch_register", {"batch_id": batch_id, "expires": expires,
+                                              "token": token, "rows": rows})
+        return runner
+
     def approve_batch(self, prepared: dict, include: set[int], reviewed: set[int]) -> BatchRunner:
         """Aprobación HUMANA del lote: firma la lista (fila, hash, hora mínima) y
         la registra en el conector. Las filas "para revisar" solo entran si el
@@ -586,8 +680,13 @@ class Supervisor:
         expires = batches.approval_expiry(rows)
         mhash = approvals.manifest_hash(rows)
         token = approvals.sign_batch(self._approval_key, prepared["batch_id"], mhash, expires)
-        runner = BatchRunner(prepared, rows, self.conn_ctl.send, self.audit, settings)
-        self.batch_runners[prepared["batch_id"]] = runner
+        stored = {"prepared": prepared, "manifest": rows, "expires": expires}
+        if self._batch_key:
+            stored["persistent_token"] = approvals.sign_batch(
+                self._batch_key, prepared["batch_id"], mhash, expires)
+        self.batch_store.create(prepared["batch_id"], stored, {"state": "registering",
+                                                               "rows": {}})
+        runner = self._new_runner(prepared, rows, settings)
         self.audit.write("user_approved_batch", batch_id=prepared["batch_id"],
                          manifest_sha256=mhash, rows=len(rows),
                          reviewed=sum(1 for m in rows if m["reviewed"]))

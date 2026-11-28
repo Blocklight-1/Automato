@@ -43,12 +43,14 @@ PAUSE_REASONS = {
 
 class BatchRunner:
     def __init__(self, batch: dict, manifest: list[dict], send, audit, settings: dict,
-                 clock=time.time):
+                 clock=time.time, on_change=None, saved: dict | None = None):
         self.batch_id = batch["batch_id"]
         self.operation = batch["operation"]
         self._args = {r["row"]: r["args"] for r in batch["rows"]}
+        self.manifest = manifest
         self.rows = {m["row"]: {"status": "queued", "code": "", "not_before": m["not_before"],
                                 "retry_at": 0} for m in manifest}
+        self._on_change = on_change
         self._send = send
         self._audit = audit
         self.settings = dict(settings)
@@ -60,6 +62,59 @@ class BatchRunner:
         self._in_flight: int | None = None
         self._result: dict | None = None
         self._thread: threading.Thread | None = None
+        self.finished_at: int | None = None
+        if saved:
+            self._restore(saved)
+
+    # ------------------------------------------------------------ estado en disco (4b)
+    def _restore(self, saved: dict) -> None:
+        """Estado guardado al cerrar. Lo que no estaba terminado queda pendiente
+        de volver a registrar ("needs_approval")."""
+        for key, r in saved.get("rows", {}).items():
+            row = int(key)
+            if row not in self.rows or not isinstance(r, dict):
+                continue
+            status = r.get("status", "queued")
+            if status == "sending":
+                status = "uncertain"   # pudo salir: nunca se reintenta sola
+            if status not in TERMINAL | {"queued", "waiting_limit"}:
+                status = "queued"
+            self.rows[row].update(status=status, code=str(r.get("code", ""))[:64], retry_at=0)
+        self.finished_at = saved.get("finished_at") if isinstance(
+            saved.get("finished_at"), int) else None
+        if saved.get("state") in ("done", "cancelled", "refused"):
+            self.state = saved["state"]
+        elif all(r["status"] in TERMINAL for r in self.rows.values()):
+            self.state = "done"
+        else:
+            self.state, self.pause_reason = "needs_approval", "closing"
+
+    def persist(self) -> dict:
+        with self._cond:
+            return {"state": self.state, "pause_reason": self.pause_reason,
+                    "finished_at": self.finished_at,
+                    "rows": {str(i): {"status": r["status"], "code": r["code"]}
+                             for i, r in self.rows.items()}}
+
+    def _changed(self) -> None:
+        if self._on_change is not None:
+            try:
+                self._on_change(self)
+            except Exception as e:  # noqa: BLE001 - guardar no debe parar el lote
+                self._audit.write("batch_state_save_failed", batch_id=self.batch_id,
+                                  error=type(e).__name__)
+
+    def pending_manifest(self) -> list[dict]:
+        """Filas aún pendientes (para volver a aprobarlas tras reabrir)."""
+        with self._cond:
+            return [m for m in self.manifest
+                    if self.rows[m["row"]]["status"] in ("queued", "waiting_limit")]
+
+    def reregister(self) -> None:
+        """Tras reabrir: vuelve al estado de registro con una lista nueva."""
+        with self._cond:
+            if self.state == "needs_approval":
+                self.state, self.pause_reason = "registering", ""
 
     # ------------------------------------------------------------ eventos del conector
     def on_registered(self, body: dict) -> None:
@@ -69,6 +124,7 @@ class BatchRunner:
             self.state = "running" if body.get("ok") else "refused"
             self.pause_reason = "" if body.get("ok") else str(body.get("code", ""))[:64]
             self._cond.notify_all()
+        self._changed()
         if self.state == "running":
             self._thread = threading.Thread(target=self._loop, daemon=True)
             self._thread.start()
@@ -86,6 +142,7 @@ class BatchRunner:
                 self.state, self.pause_reason = "paused", reason
                 self._audit.write("batch_paused", batch_id=self.batch_id, reason=reason)
                 self._cond.notify_all()
+        self._changed()
 
     def resume(self) -> None:
         with self._cond:
@@ -93,18 +150,21 @@ class BatchRunner:
                 self.state, self.pause_reason, self._failures = "running", "", 0
                 self._audit.write("batch_resumed", batch_id=self.batch_id)
                 self._cond.notify_all()
+        self._changed()
 
     def cancel(self) -> None:
         with self._cond:
             if self.state in ("done", "cancelled", "refused"):
                 return
             self.state = "cancelled"
+            self.finished_at = int(self._clock())
             for r in self.rows.values():
                 if r["status"] not in TERMINAL:
                     r["status"] = "cancelled"
             self._cond.notify_all()
         self._send("batch_cancel", {"batch_id": self.batch_id})
         self._audit.write("batch_cancelled_by_user", batch_id=self.batch_id)
+        self._changed()
 
     def snapshot(self) -> dict:
         with self._cond:
@@ -133,11 +193,20 @@ class BatchRunner:
                     return
                 if all(r["status"] in TERMINAL for r in self.rows.values()):
                     self.state = "done"
+                    self.finished_at = int(self._clock())
                     c = self.snapshot_counts()
                     self._audit.write("batch_done", batch_id=self.batch_id, sent=c["sent"],
                                       failed=c["failed"], skipped=c["skipped"],
                                       cancelled=c["cancelled"], uncertain=c["uncertain"])
                     self._cond.notify_all()
+                    done = True
+                else:
+                    done = False
+            if done:
+                self._changed()
+                return
+            with self._cond:
+                if self.state != "running" and self.state not in ("paused",):
                     return
                 now = self._clock()
                 row = self._next_due(now) if self.state == "running" else None
@@ -146,6 +215,7 @@ class BatchRunner:
                     continue
                 self._in_flight, self._result = row, None
                 self.rows[row]["status"] = "sending"
+            self._changed()   # si Automato se cierra ahora, la fila queda "dudosa"
             self._send("batch_send", {"batch_id": self.batch_id, "row": row,
                                       "operation": self.operation, "args": self._args[row]})
             with self._cond:
@@ -155,6 +225,7 @@ class BatchRunner:
                     self._cond.wait(1.0)
                 result, self._in_flight = self._result, None
                 self._apply(row, result)
+            self._changed()
 
     def snapshot_counts(self) -> dict:
         counts = {"sent": 0, "failed": 0, "skipped": 0, "cancelled": 0, "uncertain": 0}

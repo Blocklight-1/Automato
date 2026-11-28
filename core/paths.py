@@ -80,12 +80,18 @@ class DataPaths:
         return self.root / "tables"
 
     @property
+    def batches_dir(self) -> Path:
+        # Fase 6 (paso 4b): estado de los lotes, cifrado (core/batch_store.py).
+        return self.root / "batches"
+
+    @property
     def policy_file(self) -> Path:
         return self.config_dir / "policy.json"
 
     def all_dirs(self) -> list[Path]:
         return [self.root, self.audit_dir, self.config_dir, self.state_dir,
-                self.logs_dir, self.connector_dir, self.attachments_dir, self.tables_dir]
+                self.logs_dir, self.connector_dir, self.attachments_dir, self.tables_dir,
+                self.batches_dir]
 
 
 def production_data() -> DataPaths:

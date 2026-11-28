@@ -55,7 +55,10 @@ EXECUTE = v.Obj(required={
     "token": v.Str(min_len=64, max_len=64, pattern=approvals.TOKEN_PATTERN),
 }, optional={"auto": v.Bool()})
 INIT = v.Obj(required={"approval_key": v.Str(min_len=64, max_len=64,
-                                              pattern=approvals.TOKEN_PATTERN)})
+                                              pattern=approvals.TOKEN_PATTERN)},
+             # Fase 6 (E2): solo si el usuario activó "reanudar lotes sin aprobar".
+             optional={"batch_key": v.Str(min_len=64, max_len=64,
+                                          pattern=approvals.TOKEN_PATTERN)})
 
 
 CONTROL_IN = frozenset({"init", "gmail_connect", "gmail_cancel", "gmail_disconnect",
@@ -91,6 +94,7 @@ CONNECT_TIMEOUT = 300.0
 
 # Canal de control con el Supervisor (stdin/stdout). Lo crea read_init().
 CONTROL: Channel | None = None
+BATCH_KEY: bytes | None = None
 
 
 def read_init() -> bytes:
@@ -110,13 +114,17 @@ def read_init() -> bytes:
     v.check(INIT, body)
     key = bytes.fromhex(body["approval_key"])
     REGISTRY.register(key)
+    global BATCH_KEY
+    if "batch_key" in body:
+        BATCH_KEY = bytes.fromhex(body["batch_key"])
+        REGISTRY.register(BATCH_KEY)
     CONTROL = ch
     return key
 
 
 class ConnectorHost:
     def __init__(self, args, backend: Backend, approval_key: bytes, account=None,
-                 control: Channel | None = None):
+                 control: Channel | None = None, batch_key: bytes | None = None):
         self.data = paths.DataPaths(Path(args.data_root))
         self.audit = AuditLog.open(self.data.audit_dir / "connector.jsonl", "connector",
                                    args.audit_key)
@@ -137,6 +145,8 @@ class ConnectorHost:
         # registrar con una firma nueva) y un cerrojo para no ejecutar dos
         # operaciones a la vez (canal del Bridge y canal de control).
         self.batches: dict[str, dict] = {}
+        # E2: clave persistente de los lotes (None si el usuario no lo activó).
+        self.batch_key = batch_key if batch_key is not None else BATCH_KEY
         self._exec_lock = threading.Lock()
 
     # ------------------------------------------------------------ control (Supervisor)
@@ -230,8 +240,9 @@ class ConnectorHost:
         if len({r["row"] for r in rows}) != len(rows):
             return "duplicate_rows"
         mhash = approvals.manifest_hash(rows)
-        if not approvals.verify_batch(self.key, body["batch_id"], mhash, body["expires"],
-                                      body["token"]):
+        keys = [self.key] + ([self.batch_key] if self.batch_key else [])
+        if not any(approvals.verify_batch(k, body["batch_id"], mhash, body["expires"],
+                                          body["token"]) for k in keys):
             return "bad_approval"
         now = time.time()
         if body["expires"] < now:
