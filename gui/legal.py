@@ -16,8 +16,8 @@ TERMS_VERSION = "2026-11-27"
 
 AUTHOR = "Blocklight"
 AUTHOR_GITHUB = "Blocklight-1"
-# Vacío hasta que exista el repositorio público (no se inventa la dirección).
-REPO_URL = ""
+# Repositorio público del proyecto.
+REPO_URL = "https://github.com/Blocklight-1/Automato"
 
 TERMS_TITLE = N_("Antes de empezar")
 TERMS_PARAGRAPHS = (

@@ -81,7 +81,7 @@ Los procesos se hablan por pipes anónimos con mensajes JSON estrictos y numerad
 
 ## Instalación
 ```powershell
-git clone [ENLACE AL REPOSITORIO] Automato
+git clone https://github.com/Blocklight-1/Automato.git Automato
 cd Automato
 python -I tools\setup_runtime.py
 python -I tools\setup_gui.py
@@ -189,7 +189,7 @@ Automato se ofrece **"tal cual", sin garantías de ningún tipo**. Su autor **no
 
 ## Autoría y licencia
 - **Creador original:** Blocklight ([GitHub: Blocklight-1](https://github.com/Blocklight-1)).
-- **Repositorio original:** [ENLACE AL REPOSITORIO]
+- **Repositorio original:** https://github.com/Blocklight-1/Automato
 - **Licencia:** [Apache License 2.0](LICENSE). Puedes usarlo, modificarlo y distribuirlo. Si redistribuyes Automato, con o sin cambios, debes conservar el archivo [NOTICE](NOTICE), con la atribución al creador original, y marcar los archivos que hayas modificado.
 
 ## Marcas
