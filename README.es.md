@@ -6,6 +6,9 @@
 
 <p align="center"><a href="README.md">English</a> · <b>Español</b></p>
 
+> [!NOTE]
+> **Usable, pero en desarrollo.** Automato funciona y se puede usar, pero sigue en desarrollo y podría no ser perfecto: puede tener errores y cambios.
+
 <p align="center">
   <strong>Correo con IA para Windows en el que la IA solo propone y tú decides.</strong><br>
   Cada propuesta pasa por una frontera de seguridad, espera tu aprobación expresa y

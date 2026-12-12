@@ -6,6 +6,9 @@
 
 <p align="center"><b>English</b> · <a href="README.es.md">Español</a></p>
 
+> [!NOTE]
+> **Usable, but still in development.** Automato works and can be used, but it is still being developed and may not be perfect: expect bugs and changes.
+
 <p align="center">
   <strong>AI-assisted email for Windows where the AI only proposes and you decide.</strong><br>
   Every proposal goes through a security boundary, waits for your explicit approval, and
