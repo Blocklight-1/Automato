@@ -151,7 +151,7 @@ What it **does not yet** do or has not been verified, plainly stated:
 - Opening the email in Gmail web or Outlook web leaves it in the browser history. This is a design decision.
 
 **AI**
-- Thoroughly tested with **NVIDIA NIM**. Anthropic has not been tested with a real key, and some models fail or return empty responses (see [docs/PHASE2_REPORT.md](docs/PHASE2_REPORT.md)).
+- Thoroughly tested with **NVIDIA NIM**. Anthropic has not been tested with a real key, and some models fail or return empty responses.
 - The AI cannot write links. If an email needs one, write it yourself.
 
 **Batch sending**
@@ -183,7 +183,6 @@ The technical documents in `docs/` are **in Spanish only**.
 | [ISOLATION_LIMITS.md](docs/ISOLATION_LIMITS.md) | What is verified about the isolation and what is not |
 | [PENTEST_GUIDE.md](docs/PENTEST_GUIDE.md) | Guide for anyone who wants to audit it |
 | [PROVIDERS.md](docs/PROVIDERS.md) | AI providers |
-| Closing reports | [Phase 1](docs/PHASE1_REPORT.md) · [Phase 2](docs/PHASE2_REPORT.md) · [Phase 3](docs/PHASE3_REPORT.md) · [Phase 4](docs/PHASE4_REPORT.md) · [Phase 5](docs/PHASE5_REPORT.md) · [Phase 6](docs/PHASE6_REPORT.md) |
 
 ## ⚠️ No warranty, use at your own risk
 Automato is provided **"as is", without warranties of any kind**. Its author **accepts no responsibility** for what each person does with it: you are solely responsible for the emails you send, for whom you send them to, and for complying with the laws that apply to you (for example, the GDPR and anti-spam rules if you send commercial communications). This notice applies to the fullest extent permitted by law. The full text is in sections 7 and 8 of the [license](LICENSE).

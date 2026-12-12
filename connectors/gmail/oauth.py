@@ -1,6 +1,6 @@
 """Inicio de sesión con Google para aplicaciones de escritorio (OAuth 2.0 con PKCE).
 
-Basado en la documentación oficial revisada el 2026-11-24 (ver docs/PHASE4_PLAN.md):
+Basado en la documentación oficial revisada el 2026-11-24:
 redirección a http://127.0.0.1:<puerto aleatorio>, PKCE con S256, `state`
 contra CSRF y comprobación obligatoria del permiso concedido.
 

@@ -151,7 +151,7 @@ Lo que **todavía no** hace o no se ha comprobado, sin adornos:
 - Abrir el correo en Gmail web u Outlook web lo deja en el historial del navegador. Es una decisión de diseño.
 
 **IA**
-- Probado a fondo con **NVIDIA NIM**. Anthropic no se ha probado con una clave real, y algunos modelos fallan o devuelven respuestas vacías (ver [docs/PHASE2_REPORT.md](docs/PHASE2_REPORT.md)).
+- Probado a fondo con **NVIDIA NIM**. Anthropic no se ha probado con una clave real, y algunos modelos fallan o devuelven respuestas vacías.
 - La IA no puede escribir enlaces. Si un correo necesita uno, escríbelo tú.
 
 **Envíos por lotes**
@@ -183,7 +183,6 @@ Los documentos técnicos de `docs/` están **solo en español**.
 | [ISOLATION_LIMITS.md](docs/ISOLATION_LIMITS.md) | Qué está verificado del aislamiento y qué no |
 | [PENTEST_GUIDE.md](docs/PENTEST_GUIDE.md) | Guía para quien quiera auditarlo |
 | [PROVIDERS.md](docs/PROVIDERS.md) | Proveedores de IA |
-| Informes de cierre | [Fase 1](docs/PHASE1_REPORT.md) · [Fase 2](docs/PHASE2_REPORT.md) · [Fase 3](docs/PHASE3_REPORT.md) · [Fase 4](docs/PHASE4_REPORT.md) · [Fase 5](docs/PHASE5_REPORT.md) · [Fase 6](docs/PHASE6_REPORT.md) |
 
 ## ⚠️ Sin garantías y bajo tu responsabilidad
 Automato se ofrece **"tal cual", sin garantías de ningún tipo**. Su autor **no se hace responsable** de lo que cada persona haga con él: tú eres el único responsable de los correos que envíes, de a quién se los envíes y de cumplir las leyes que te apliquen (por ejemplo, el RGPD y la LSSI si envías comunicaciones comerciales). Este aviso se aplica hasta donde lo permita la ley. El texto completo está en las secciones 7 y 8 de la [licencia](LICENSE).

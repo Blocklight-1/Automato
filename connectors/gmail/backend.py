@@ -47,7 +47,7 @@ MAX_SUBJECT = 200
 MAX_BODY = 20000
 # Subida con adjuntos: 25 MB de archivos en base64 (~33,4 MB) más el texto.
 # El máximo de la API no consta en el texto leído de la documentación: se
-# comprueba en la prueba real (docs/PHASE4_PLAN.md, paso 5).
+# comprueba en la prueba real.
 UPLOAD_PREFIX = "/upload"
 MAX_UPLOAD_BYTES = 35 * 1024 * 1024
 UPLOAD_TIMEOUT = 300

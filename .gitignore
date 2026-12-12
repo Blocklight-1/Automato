@@ -25,3 +25,10 @@ venv/
 graphify-out/
 fuzz-out/
 local-checks/
+
+# Notas internas de desarrollo (no se publican)
+CLAUDE.md
+docs/PHASE*_PLAN.md
+docs/PHASE*_REPORT.md
+docs/PHASE*_PENDING.md
+docs/PHASE*_START_PROMPT.md
